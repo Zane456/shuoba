@@ -11,7 +11,7 @@ English | [简体中文](README.md)
 [![Chip: Apple Silicon](https://img.shields.io/badge/Chip-Apple%20Silicon-555555.svg)](#install)
 [![Inference: on device](https://img.shields.io/badge/Recognition-On%20device-blue.svg)](#features)
 
-<img src="assets/demo-hold-to-talk.gif" alt="Shuoba, Chinese voice typing for macOS: hold right Option, speak, release, and text appears at the cursor" width="860" />
+<img src="assets/demo-hold-to-talk.webp" alt="Shuoba, Chinese voice typing for macOS: hold right Option, speak, release, and text appears at the cursor" width="860" />
 
 </div>
 
@@ -130,7 +130,7 @@ The recordings were made with the macOS system voices, so real speech will diffe
 shuoba/
 ├── assets/                                              # Images
 │   ├── app-screenshot.png                               # Home page, morning and night
-│   ├── demo-hold-to-talk.gif                            # Hold-to-talk demo
+│   ├── demo-hold-to-talk.webp                           # Hold-to-talk demo
 │   └── hero-banner.png                                  # Social preview image
 ├── extensions/                                          # Optional scripts, not needed for normal use
 │   ├── cc-prompt-log/                                   # Logs Claude Code prompts to find misheard words

@@ -11,7 +11,7 @@
 [![Chip: Apple Silicon](https://img.shields.io/badge/%E8%8A%AF%E7%89%87-Apple%20Silicon-555555.svg)](#安装)
 [![Inference: 本地识别](https://img.shields.io/badge/%E8%AF%86%E5%88%AB-%E6%9C%AC%E5%9C%B0%E8%BF%90%E8%A1%8C-blue.svg)](#特点)
 
-<img src="assets/demo-hold-to-talk.gif" alt="说吧，macOS 中文语音输入，按住右 Option 说话，松开后文字出现在光标处" width="860" />
+<img src="assets/demo-hold-to-talk.webp" alt="说吧，macOS 中文语音输入，按住右 Option 说话，松开后文字出现在光标处" width="860" />
 
 </div>
 
@@ -130,7 +130,7 @@
 shuoba/
 ├── assets/                                              # 图片素材
 │   ├── app-screenshot.png                               # 首页截图，左为上午，右为晚上
-│   ├── demo-hold-to-talk.gif                            # 按住说话的演示动图
+│   ├── demo-hold-to-talk.webp                           # 按住说话的演示动图
 │   └── hero-banner.png                                  # 分享链接时显示的预览图
 ├── extensions/                                          # 可选脚本，不装不影响使用
 │   ├── cc-prompt-log/                                   # 记录发给 Claude Code 的文字，用来找出识别错的字
