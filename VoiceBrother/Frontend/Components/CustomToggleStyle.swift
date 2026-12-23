@@ -1,8 +1,6 @@
 import SwiftUI
 
-/// Codex toggle: near-black track when on, muted-gray track when off, white
-/// knob, ease-out motion (no spring). On-state matches the primary-button
-/// fill so toggles read as "same family" as primary actions.
+/// Blue track when on, muted-gray track when off, white knob, ease-out motion.
 struct CustomToggleStyle: ToggleStyle {
     @EnvironmentObject private var theme: ThemeManager
 
@@ -10,14 +8,14 @@ struct CustomToggleStyle: ToggleStyle {
         let isOn = configuration.isOn
 
         return ZStack(alignment: isOn ? .trailing : .leading) {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            Capsule()
                 .fill(isOn ? theme.toggleActive : theme.toggleInactive)
-                .frame(width: 44, height: 24)
+                .frame(width: 38, height: 22)
 
             Circle()
                 .fill(.white)
                 .frame(width: 18, height: 18)
-                .padding(3)
+                .padding(2)
                 .shadow(color: .black.opacity(theme.isDark ? 0 : 0.15),
                         radius: 1, x: 0, y: 1)
         }

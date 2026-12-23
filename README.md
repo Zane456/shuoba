@@ -1,9 +1,9 @@
 <div align="center">
 
-# Voice Brother
+# 说吧
 
 <p align="center">
-  <img src="assets/hero-banner.png" alt="Voice Brother macOS 中文语音输入工具，按住说话松开输入" width="640" />
+  <img src="assets/hero-banner.png" alt="说吧，macOS 中文语音输入工具，按住说话，松开成文" width="640" />
 </p>
 
 [![License: PolyForm Noncommercial](https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange.svg)](LICENSE)
@@ -17,11 +17,11 @@
 
 <br>
 
-微信输入法加不了热词,豆包把打字和语音焊在一起,智谱够全但慢。Voice Brother 用本地模型把这些问题一次解决:按住快捷键(键盘修饰键,**或鼠标侧键**)说话,松开就把文字送到光标处。识别在你自己的 Mac 上跑,够快,还能喂进你专业领域的热词和替换规则。它还是个系统级录音器:腾讯会议、微信语音通话等对话音频都能无感录下,自动转成带时间戳的文字纪要,需要时连屏幕画面一并录制。
+微信输入法加不了热词,豆包把打字和语音焊在一起,智谱够全但慢。「说吧」用本地模型把这些问题一次解决:按住快捷键(键盘修饰键,**或鼠标侧键**)说话,松开就把文字送到光标处。识别在你自己的 Mac 上跑,够快,还能喂进你专业领域的热词和替换规则。它还是个系统级录音器:腾讯会议、微信语音通话等对话音频都能无感录下,自动转成带时间戳的文字纪要,需要时连屏幕画面一并录制。
 
 <br>
 
-[APP 界面](#ui界面) · [为什么自己做](#为什么我要自己制作语音输入法) · [安装](#安装) · [功能](#功能) · [工作原理](#工作原理)
+[APP 界面](#app界面) · [为什么自己做](#为什么我要自己制作语音输入法) · [安装](#安装) · [功能](#功能) · [工作原理](#工作原理)
 
 </div>
 
@@ -30,8 +30,10 @@
 ## APP界面
 
 <p align="center">
-  <img src="assets/app-screenshot.png" alt="Voice Brother macOS 应用截图:通用设置、语音设置、历史词云与会议页" width="720" />
+  <img src="assets/app-screenshot.png" alt="说吧的首页，天空随时间变化，左为上午，右为晚上" width="860" />
 </p>
+
+<p align="center">界面顶部是一片随时间变化的天空:白天浅色,傍晚转深,夜里有星星和月亮。</p>
 
 ---
 
@@ -42,7 +44,7 @@
 | 微信输入法 | ❌ | 加不了识别热词,专业术语、生僻词常年识别错 |
 | 豆包输入法 | ❌ | 打字和语音两套功能焊死在一起,想切回别的键盘很别扭 |
 | 智谱输入法 | ✅ | 能加热词,但识别慢,等得着急 |
-| **Voice Brother** | ✅ **有序热词 + 替换规则** | 本地模型、按机器性能选档、独立 App 不抢输入法、鼠标侧键触发 |
+| **说吧** | ✅ **有序热词 + 替换规则** | 本地模型、按机器性能选档、独立 App 不抢输入法、鼠标侧键触发 |
 
 它凭什么不一样:
 
@@ -63,12 +65,18 @@
 需要 macOS 14+ 和 Xcode 16+。
 
 ```bash
-git clone https://github.com/Zane456/Voice-Brother.git
-cd Voice-Brother
-xcodebuild build -project VoiceBrother.xcodeproj -scheme VoiceBrother -quiet
+git clone https://github.com/Zane456/shuoba.git
+cd shuoba
+xcodebuild build -project VoiceBrother.xcodeproj -scheme VoiceBrother \
+  -configuration Release -derivedDataPath build -skipPackagePluginValidation \
+  CODE_SIGN_IDENTITY=- CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO
+cp -R build/Build/Products/Release/VoiceBrother.app "/Applications/Voice Brother.app"
+open "/Applications/Voice Brother.app"
 ```
 
 首次启动时 Qwen3-ASR 模型会自动下载(0.6B 约 680 MB,1.7B 约 2.5 GB),之后命中本地缓存。引导页会带你完成下面三项 macOS 权限。
+
+> 本项目原名 Voice Brother。应用内显示为「说吧」,工程名和 App 文件名沿用 `VoiceBrother`。
 
 | 权限 | 用途 |
 | :--- | :--- |
@@ -87,10 +95,10 @@ xcodebuild build -project VoiceBrother.xcodeproj -scheme VoiceBrother -quiet
 | **按住即录** | 按住触发键(默认右 Option ⌥)录音,松开自动识别并输入;录音中按 ESC 取消 |
 | **鼠标侧键触发** | 触发键支持鼠标侧向按键,不必长按键盘,双手不离鼠标也能语音输入 |
 | **4 种 ASR 引擎** | 默认 Qwen3-ASR 本地推理(MLX);也可切 Apple 系统语音,或 OpenAI Whisper / 火山引擎云端 |
-| **可选模型档位** | 0.6B 求快、1.7B 求准,按你的电脑性能挑 |
+| **可选模型档位** | 「快速」0.6B、「多语言」1.7B、「中英混合」1.7B 术语微调版专攻中文夹英文术语(不支持日语),按需要挑 |
 | **多语言识别** | 支持中文、英文、日语，可自动检测或手动指定 |
-| **热词增强** | 喂入专业术语、常用词,ASR 上下文注入 + LLM 全量辅助,识别更准 |
-| **有序替换规则** | 固定的硬替换,把识别结果改写成你要的写法 |
+| **专有名词(热词)** | 喂入专业术语、常用词,ASR 上下文注入 + LLM 全量辅助,识别更准 |
+| **自动更正(替换规则)** | 固定的硬替换,把识别结果改写成你要的写法 |
 | **自学习纠正** | 在历史记录里手动改一次,自动提取替换规则,下次自动套用 |
 | **LLM 润色** | 内置 4 种风格(公众号、小红书、技术写作、正式邮件),留空走默认精修(纠错+断句+删口吃),也可写自定义 prompt |
 | **语气词过滤** | 上下文感知地剥掉"嗯、呃、额、对吧、是吧"等口水词,保留语气用法 |
@@ -121,7 +129,7 @@ xcodebuild build -project VoiceBrother.xcodeproj -scheme VoiceBrother -quiet
 
 每个供应商都有一键**连接测试**。API Key 存在本地受限文件(`~/Library/Application Support/VoiceBrother/credentials.json`,**0600 权限、仅你自己可读**),不写进 UserDefaults、不进日志,`defaults read` 也读不到。同一套 LLM 层同时服务于语音润色和会议摘要,两者可分别配置。
 
-> 此外还有:菜单栏常驻 + 全局快捷键、实时波形录音浮窗、可搜索的转写历史 + 高频关键词词云 + 使用统计、按功能分别设置自动清理、多套 UI 主题、隐私模式(关闭后不在日志中记录转写内容)。
+> 此外还有:菜单栏常驻 + 全局快捷键、实时波形录音浮窗、可搜索的转写历史、误删可撤销、按功能分别设置自动清理、开机自动启动、界面随时间变色。
 
 ---
 
@@ -143,13 +151,13 @@ xcodebuild build -project VoiceBrother.xcodeproj -scheme VoiceBrother -quiet
 
 ## 致谢
 
-Voice Brother 站在 [mlx-swift](https://github.com/ml-explore/mlx-swift)、`speech-swift` MLX 语音库,以及阿里通义 Qwen3-ASR 模型之上。
+「说吧」站在 [mlx-swift](https://github.com/ml-explore/mlx-swift)、`speech-swift` MLX 语音库,以及阿里通义 Qwen3-ASR 模型之上。
 
 ## 许可证
 
 采用 **PolyForm Noncommercial License 1.0.0**,可免费用于任何**非商业**用途,允许使用、修改、分享。详见 [LICENSE](LICENSE)。
 
-⭐ 如果 Voice Brother 帮你省下了一些打字,欢迎给个 star。
+⭐ 如果「说吧」帮你省下了一些打字,欢迎给个 star。
 
 ---
 
@@ -159,7 +167,7 @@ Voice Brother 站在 [mlx-swift](https://github.com/ml-explore/mlx-swift)、`spe
 
 <br>
 
-**Zane456**,Voice Brother 作者
+**Zane456**,「说吧」作者
 
 | 平台 | 链接 |
 | :--- | :--- |

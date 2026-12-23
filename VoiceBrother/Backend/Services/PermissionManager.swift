@@ -94,7 +94,13 @@ final class PermissionManager: ObservableObject, PermissionManagerProtocol {
 
     /// Show system Screen Recording dialog.
     func openScreenRecordingSettings() {
-        CGRequestScreenCaptureAccess()
+        // Prompts only once ever; after a denial it silently returns false.
+        guard !CGRequestScreenCaptureAccess() else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard !CGPreflightScreenCaptureAccess(),
+                  let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") else { return }
+            NSWorkspace.shared.open(url)
+        }
     }
 
     /// Relaunch the app. Used after Screen Recording permission flips from

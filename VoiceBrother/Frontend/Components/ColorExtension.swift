@@ -33,9 +33,8 @@ extension Color {
 // MARK: - Card Modifier
 
 extension View {
-    /// Codex card surface — flat fill, hairline border, sharp corners, no shadow.
-    /// `cornerRadius` overrides the theme default; `borderColor` overrides the
-    /// theme border. Spec §6.3.
+    /// Card surface — flat fill, no border, no shadow. Pass `borderColor` only
+    /// when the card needs to stand out (e.g. an open editor).
     func glassCard(cornerRadius: CGFloat? = nil, borderColor: Color? = nil) -> some View {
         modifier(GlassCardModifier(cornerRadius: cornerRadius, borderColor: borderColor))
     }
@@ -54,9 +53,11 @@ private struct GlassCardModifier: ViewModifier {
                 RoundedRectangle(cornerRadius: r, style: .continuous)
                     .fill(theme.cardOverlayColor)
             )
+            // Row hover fills run edge to edge; keep them inside the corners.
+            .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: r, style: .continuous)
-                    .stroke(borderColor ?? theme.cardBorderColor,
+                    .stroke(borderColor ?? .clear,
                             lineWidth: theme.cardBorderWidth)
             )
     }

@@ -20,7 +20,24 @@
 前端只依赖 `Shared/` 层的协议和类型，不依赖后端具体实现。前端可用 Mock 独立开发，后端可用单元测试独立验证。两边通过 `@EnvironmentObject` + `@Published` 通信。
 
 ### 视觉风格
-保留 Voice Aura 的 **Glassmorphism 风格**，色板和动画参数从 Python 版搬运。布局结构参考 Type4Me 的两栏式设计。注意：Voice Aura 的配色是**自定义色板**，不是系统语义色。
+「天色」（2026-12-23）。全窗口顶部是随真实时间变化的天空（`SkyPalette` 配色 + `SkyView` 绘制），首页内容在地平线下，其他页升起盖住天空、留 98pt。标题 / 分组名用宋体 `Font.vbSong`，正文系统字体。报错用红，不用绿。
+- 显示名「说吧」只来自 `zh-Hans.lproj/InfoPlist.strings`。文件名、bundle id、`CFBundleDisplayName` 不许改：权限绑在上面，且访达只在它与文件名一致时才用本地化名。
+- 根视图不能加 `.fontDesign`，会盖掉宋体。
+- 深浅只由时间决定（`theme.isDark` = `sky.hasLightInk`，约 17:00 到 5:50 为深），**不跟随系统外观**（用户要求）。
+- 天空上的文字用 `theme.sky.ink` / `ridgeInk`，不用 `textPrimary`。
+- 月亮不加光晕（用户否决）。
+- `SkyView` 只在窗口活动、录音或脉冲时动，其余暂停省电。
+- 文案：书面、简短、不口语；一屏只留用户要操作的，其余放 `MoreSettings`。侧栏名统一两个字。
+- 按钮用 `PressStyle`，别用 `.plain`。白字按钮的底色用 `theme.accentFill`，深色模式的 `accent` 太浅。
+- 内容列用 `.pageColumn()`（最宽 680，居中），首页天空高度随窗口走 `SkyView.height(inWindow:)`。
+- **切页动画只能写成 GeometryReader 里的 `.animation(_:value:)`，不许用 `withAnimation`**：后者会连窗口尺寸一起动画，此时改窗口大小会让 AppKit 布局死循环崩溃（压力测试必现）。
+- 改配色要保对比度：正文 4.5。天空的墨色在约 5.85 和 17.0 点深浅翻转，两侧关键帧故意靠得很近。
+
+### 菜单栏（2026-12-23）
+- 菜单只建一次，状态变化原地改标题，打开着也会更新。别改回每次重建。
+- `menu.autoenablesItems = false` 不能删，否则灰掉的项照样能点，录音准备中会被误取消。
+- 不放最近听写（用户否决）。
+- 菜单跟随系统外观，不用 `ThemeManager` 的颜色。
 
 ### 从 Python 版翻译（已完成，历史信息）
 核心逻辑当初从 Voice Aura Python 版翻译而来。**Python 源码目录 `~/IDE project/Voice-Aura/` 已删除**，翻译已全部落地到 Swift 代码，无需再回看。
@@ -28,7 +45,7 @@
 ## Skill 路由
 
 早期路由的 `macos-hig-designer` / `liquid-glass` / `ui-ux-pro-max` / `minimax-skills:ios-application-dev` **已全部卸载，不复存在**（2026-06-10 harness 体检确认），不要再尝试调用。现行做法：
-- 写 SwiftUI 视图 / 毛玻璃风格 → 直接参考 `Frontend/Components/` 现有组件（ColorExtension、GlassmorphismBackground 等），风格已沉淀在代码里
+- 写 SwiftUI 视图 → 用 `Frontend/Components/SettingsUI.swift` 的现成件（SettingsPage / SettingsGroup / SettingsRow / ToggleRow / MoreSettings…）拼，别再手写卡片
 - 做录音浮窗 → 参数见 `RecordingOverlayPanel.swift`
 - UI 设计评审需要时 → `ui-ux-pro-max` 等可重新安装后再路由，安装前别引用
 
@@ -64,8 +81,10 @@ Phase 4:  增强功能               ← 菜单栏、录音历史等
 |---------|------|---------|--------------|
 | **RecordingOverlayPanel** (singleton) | `Frontend/Components/RecordingOverlayPanel.swift` | 后端经 `Shared/OverlayPresenting.swift` 协议注入（两 facade + 协作者共 23 处调用；仅两 facade init 默认值引用 `.shared`） | 改外观/动画 → 语音和会议的浮窗都变；改 API 签名 → 同步改 OverlayPresenting 协议 + 便捷重载的默认值 |
 | **RecordingWaveformView** | `Frontend/Components/RecordingWaveformView.swift` | RecordingOverlayPanel（嵌入） | 改波形 → 语音和会议录音时的浮窗动画都变 |
-| **ColorExtension + glassCard** | `Frontend/Components/ColorExtension.swift` | 所有 Tab 页（GeneralTab、VocabularyTab、HistoryTab、MeetingTab、AboutTab） | 改颜色/修饰符 → 全部页面视觉受影响 |
-| **GlassmorphismBackground** | `Frontend/Components/GlassmorphismBackground.swift` | MainWindow（背景） | 改动画/气泡 → 整个应用背景变化 |
+| **SkyPalette / SkyView** | `Shared/` / `Frontend/Components/` | 主窗口、浮窗、ThemeManager | 改配色 → 全天各时段都要看 |
+| **SettingsUI** | `Frontend/Components/SettingsUI.swift` | 全部页面 | 字号、行、分组、输入框样式全在这；改一处五页都变 |
+| **ColorExtension + glassCard** | `Frontend/Components/ColorExtension.swift` | 全部页面 | 改卡片 → 全部页面 |
+| **RecordRow / ModelOptionRow / LLMSwitchRows** | `Frontend/Components/` | 首页+历史 / 语音+录制 / 语音+录制 | 两页同时变 |
 | **TextProcessor** | `Backend/Voice/TextProcessor.swift` | VoiceService、MeetingService | 改语气词过滤 → 两个服务的转写结果都变；注意：会议只用 `removeFillers`，不用替换规则 |
 | **ConfigManager** | `Backend/Services/ConfigManager.swift` | 所有 Tab 页 + VoiceService + MeetingService | 改配置项/持久化逻辑 → 全局影响 |
 | **Protocols.swift** | `Shared/Protocols.swift` | 所有 Service + 所有用 @EnvironmentObject 的 View | 改协议 = 改合同，前后端都要同步 |
@@ -80,8 +99,12 @@ ASR engine 不再共享——会议按 `meetingASRModel` 配置加载自己的 Q
 
 两个 Service 均为 facade（conform Protocol、持全部 @Published、持协作者强引用），协作者经 weak 回引读 facade：
 - **VoiceService（~1020行）** + `Backend/Voice/`：VoiceAudioChunkStore（线程安全音频缓冲）、AudioEngineController（引擎生命周期+tap+输入设备）、TranscriptionPipeline（转写→注入→润色，**含 MLX reclaim**）、FeedbackSoundPlayer（反馈音）
-- **MeetingService（~490行）** + `Backend/Meeting/`：MeetingAudioPrimitives（线程安全原语）、MeetingTranscriptWriter（markdown+软合并）、MeetingRecordingLoop（录音循环+混音+VAD 切段）、MeetingSegmentTranscriber（段转写，**含 MLX reclaim**）
+- **MeetingService（~490行）** + `Backend/Meeting/`：MeetingAudioPrimitives（线程安全原语）、MeetingTranscriptWriter（markdown+软合并）、MeetingRecordingLoop（录音循环+VAD 切段）、MeetingMixer（混音+回声判断）、MeetingSegmentTranscriber（段转写，**含 MLX reclaim**）
 - 红线：@Published 只许在 facade；startGeneration / pendingTranscriptionTask 守卫留 facade；SCStreamOutput conformance 留在 MeetingService extension（转发给 loop）
+
+### 文本后处理回归测试
+
+改 `FillerRemover` / `ITNProcessor` / `TextProcessor` 后必跑 `bash scripts/test-text.sh`（几秒，不用构建 App）。发现新的误改 → 先往 `tests/text/main.swift` 加一条用例再修。
 
 ### 安全修改区域（改了不影响其他模块）
 
@@ -89,11 +112,11 @@ ASR engine 不再共享——会议按 `meetingASRModel` 配置加载自己的 Q
 |------|-----------------|
 | `Backend/Voice/VoiceService.swift` 及其 4 协作者 | 内部实现逻辑（不改 Protocol 接口、守住上面"服务内部结构"红线的前提下） |
 | `Backend/Meeting/MeetingService.swift` 及其 4 协作者 | 内部实现逻辑（同上） |
-| `Frontend/Tabs/GeneralTab.swift` | 页面布局和交互（只影响通用设置页） |
-| `Frontend/Tabs/VocabularyTab.swift` | 页面布局和交互（只影响词汇页） |
+| `Frontend/Tabs/SettingsTab.swift`（GeneralTab）+ `Sections/` | 只影响设置页（含权限、关于、开机启动） |
+| `Frontend/Tabs/VoiceTab.swift` + `Sections/VoiceSettingsSection*` | 只影响听写页 |
 | `Frontend/Tabs/HistoryTab.swift` | 页面布局和交互（只影响历史页） |
 | `Frontend/Tabs/MeetingTab.swift` | 页面布局和交互（只影响会议页） |
-| `Frontend/Tabs/AboutTab.swift` | 页面布局和交互（只影响关于页） |
+| `Frontend/Tabs/HomeTab.swift` | 只影响首页（状态 + 今日统计 + 最近输入） |
 | `Backend/Services/HistoryManager.swift` | 内部 SQLite 逻辑（不改 actor 接口的前提下） |
 | `Backend/Services/PermissionManager.swift` | 内部实现（不改 Protocol 接口的前提下） |
 
@@ -142,7 +165,7 @@ ASR engine 不再共享——会议按 `meetingASRModel` 配置加载自己的 Q
    ```
    **每次修改代码后都必须执行这三步**，不要只构建不重启，也不要让用户手动去操作。
    构建末尾偶尔会报 `accessing build database ... disk I/O error`（LaunchServices 注册步骤的小故障），**不影响产物**，已签名好的 .app 会照常生成，忽略即可。
-   ⚠️ 它会连带打出 `** BUILD FAILED **` 且 **exit code 65** —— 看着像致命错误，**不是**。判据只有一个：`Build/Products/Release/VoiceBrother.app/Contents/MacOS/VoiceBrother` 在不在（在就是成功，直接 ditto 部署）。别去查磁盘空间 / 沙盒 / TMPDIR / Xcode 组件，全都不是原因（2026-07-25 为此白排查半小时）。真正的构建失败长这样：`error:` 行里有源文件路径和行号。另一种真错是 `database is locked` —— 那是**另一个会话在同目录并发构建**，等它跑完即可，别 kill。
+   ⚠️ 它会连带打出 `** BUILD FAILED **` 且 **exit code 65** —— 看着像致命错误，**不是**。判据只有一个：`Build/Products/Release/VoiceBrother.app/Contents/MacOS/VoiceBrother` 的**修改时间是不是本次构建**（是就是成功，直接 ditto 部署；光「在」不算，目录里可能躺着上次的旧产物）。别去查磁盘空间 / 沙盒 / TMPDIR / Xcode 组件，全都不是原因（2026-07-25 为此白排查半小时）。真正的构建失败长这样：`error:` 行里有源文件路径和行号。升级 Xcode 后的真错：`cannot execute tool 'metal' due to missing Metal Toolchain` → 跑 `xcodebuild -downloadComponent MetalToolchain`。下载不动时加 `-IDEBuildingContinueBuildingAfterErrors=YES`，可沿用 `build/.tmp-build` 里已有的 `default.metallib`（mlx-swift 版本没变才行），此时**别删 `.tmp-build`**。另一种真错是 `database is locked` —— 那是**另一个会话在同目录并发构建**，等它跑完即可，别 kill。
 
    **为什么必须 Release 而不是 Debug**：Debug 构建的 entitlements 自动注入 `get-task-allow=true`（允许 lldb 附加），macOS TCC 把带这个 flag 的 binary 视为"可被任意篡改"，**不持久缓存敏感权限**（辅助功能 / 输入监控），每次重建都会要求重新授权 → 弹密码。Release 构建 + `CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO` 干净 entitlements + 固定 `/Applications` 路径 = TCC 按 designated requirement 长期缓存权限，重建多少次都不弹。
 
@@ -184,7 +207,7 @@ ASR engine 不再共享——会议按 `meetingASRModel` 配置加载自己的 Q
 - `VoiceService.transcribeAndInject` / `runPreviewTranscription`、`MeetingService.transcribeSegment`、`MeetingRetranscriber` 在转写完成后调 `reclaim()`
 - 调 `snapshotDescription()` 写日志便于回归监控
 
-**验证方法**：观察 `/tmp/vb_selflearn_debug.log` 中 `MLX active=... cache=...`，正常时 cache 应在每次转写后回到 0。
+**验证方法**：观察 `~/Library/Logs/VoiceBrother/debug.log` 中 `MLX active=... cache=...`，正常时 cache 应在每次转写后回到 0。
 **回归红线**：如果 active 持续上涨（不只是 peak），说明有新的 MLX 数组被作为长期持有的属性挂住了。
 
 ### ✅ 已修：显示主窗口点击无效
@@ -202,7 +225,7 @@ ASR engine 不再共享——会议按 `meetingASRModel` 配置加载自己的 Q
 **症状**：电脑闲置时进程消失，**无 .ips 崩溃报告**、内存健康、彻底退出（不自重启），下次启动 `[Lifecycle]` 记 `ABNORMALLY`。
 **根因**：AppKit 默认给 Cocoa app 开 **Sudden Termination**，且代码从未持有任何 activity 断言 → 系统空闲回收时把它当"可回收后台进程"直接 SIGKILL，跳过 `applicationWillTerminate`（所以 clean-exit 面包屑没写 → 判异常）。对常驻菜单栏、要随时响应全局按键的工具是致命的。
 **修复（2026-06-22）**：`AppDelegate.applicationDidFinishLaunching` 里 `ProcessInfo.disableSuddenTermination()` + `beginActivity([.background, .suddenTerminationDisabled, .automaticTerminationDisabled])`，token 存 `residentActivityToken` 强引用挂整个进程生命周期。
-**回归红线**：① `residentActivityToken` 必须是 AppDelegate 的长期属性，删了 / 改成局部变量 → 断言立即释放，空闲强杀复活；② 验证看 `grep -c ABNORMALLY /tmp/vb_selflearn_debug.log` 闲置一两天不再涨。
+**回归红线**：① `residentActivityToken` 必须是 AppDelegate 的长期属性，删了 / 改成局部变量 → 断言立即释放，空闲强杀复活；② 验证看 `grep -c ABNORMALLY ~/Library/Logs/VoiceBrother/debug.log` 闲置一两天不再涨。
 **注**：确切 kill 信号需 `log show` 读统一日志确认，本次修复基于配置层强推断（签名有效、内存健康、非 OOM、非 relaunchApp 自重启均已排除）。
 
 ### ✅ 已修（2026-07-03 重构）：P1 穿透 + P2 胖文件 + 上帝对象 + 浮窗依赖反转
@@ -254,12 +277,59 @@ ASR engine 不再共享——会议按 `meetingASRModel` 配置加载自己的 Q
 **新引擎每种语言是一个独立模型资产**，不是一个模型认所有语言。可用性判据只有 `SpeechTranscriber.installedLocales`——`AssetInventory.status(forModules:)` 对**已装**的 zh-CN 也报 `.supported`（它掺了 locale reservation），拿它当判据会把所有语言误踢去 legacy。资产缺失时 `analyzeSequence` 抛的是**误导性**的 `Audio format is not supported`（同一个 WAV 换已装 locale 就正常）。已修：缺失则后台 `AssetInventory` 下载 + `reserve`，本轮降级 legacy，每 locale 每次启动只发一次请求。
 locale 表用 `zh-CN` 不用 `zh-Hans`：后者在 SFSpeechRecognizer 里会解析成 `zh-CN`（等价），但永远匹配不上 `installedLocales`。
 
-**档位现状 = 用户自选 `apple_speech`，别再自动切。** 2026-07-25 两次把它改成 1.7B，用户两次改回（先 0.6B 再 apple_speech）。他要 Apple 档，尊重；提升效果走替换规则那条路，不是劝他换档。
+**档位由用户自选，别自动切（2026-12-22 查得当前是 `Qwen3-ASR-0.6B`；同日经用户同意换成 `1.7B 术语模式`）。** 2026-07-25 两次把它改成 1.7B，用户两次改回（先 0.6B 再 apple_speech）。选哪档都尊重；提升效果走后处理和替换规则，不是劝他换档。
 
 **但数据上 Qwen 明确更好**（3546 条 0.6B vs 291 条 Apple 实测）：Apple 档 **22%** 的句子有「空格 + 全角标点」格式缺陷（`嗯 ，那你的`）、13% 有中英间怪空格，Qwen 两项分别是 0% 和 3%。Apple 唯一赢的是语气词残留（16% vs 28%），而 `TextProcessor.removeFillers` 本来就在做这事，优势冗余。
 **Apple 档存在补丁修不掉的一类错**：错到常用词上就无解——`Qwen`→`千万` 不能加规则（会毁掉「千万别忘了」），吸附也救不了（key 差太远）。只有 ASR 级热词偏置能防。同一个词还会有多种错法（`KiCad` 实测错成 `KSAD`/`KeyCat`/`hetet` 三种），规则数随使用线性涨且永远滞后。
 **Qwen 的 MLX 路径是唯一吃热词 context 的路径**——speech-swift 的 CoreML/ANE 路径（`CoreMLASRModel`）里 `context` 出现 0 次且只有 0.6B 模型，为 ANE 升级会重演 Apple 档的短板。
 1.7B 无启动代价：`fromPretrained` 0.36s（0.6B 是 0.38s，MLX 按需 mmap），6.0s 音频 1 秒内出字，RSS 1.7 GB，MLX cache 归零。
+
+### ✅ 已修（2026-12-22）：后处理把对的话改错 + 录音链路几处静默丢失
+
+**红线：**
+1. **语气词只在语气词位置删**（句首 / 标点后 / 前后都是标点）。`额`、`就是说`、`反正`、`那个` 都会出现在实词实义里：旧版无条件删，实录里有 `额度→度`、`金额→金`、`也就是说→也`。
+2. **`parseChineseNumber` 解析不了就返回 nil，不猜。** 相邻两位数字（`三四十`）、单位不递减（`五十千`）、无数字的单位（`千万`）都不是数。旧版 `五十千瓦→50瓦`、`千万别→0别`。
+3. **重复折叠不碰字母数字**，否则 `10000→10`。会议与语音共用 `FillerRemover.collapseRepetitions`，别再写第二份。
+4. **`AVAudioConverter` 的输入块每个 buffer 只给一次**，第二次返回 `.noDataNow`。一直给 `.haveData` 会让每段录音开头约 100ms 重复。
+5. **超时不能用 `withTaskGroup` 竞速**——它会等所有子任务，阻塞的 transcribe 不结束就永远不返回。
+6. `QwenASREngine` 的 transcribe / unload 必须走同一把锁。
+7. CGEventTap 回调返回原事件用 `passUnretained`，`passRetained` 每次按键泄漏一个 CGEvent。
+8. 会议的输入设备切换靠 `AVAudioEngineConfigurationChange` 重建麦克风，系统音频中断靠 `SCStreamDelegate`，两者都必须让用户看见。
+9. 会议 WAV 用 `WAVStreamWriter`（每次写入都刷新文件头），别换回 `AVAudioFile`——后者只在关闭时写长度，进程被杀后文件打开是 0 帧。
+10. `VoiceService.start()/stop()` 每次都推进 `startGeneration`，加载完成后必须核对，否则加载途中换模型会被旧模型顶掉。
+11. 学习引擎用**用户看到的文本**和编辑结果做 diff，`rawText` 只用来确认错字来自 ASR。用原文做 diff 会让反向编辑撤不掉规则。
+12. 夜间脚本：转写不足 100 条不重挖热词；会议录制中不写入、不重启 app；设置页增删的热词由 `sync_manual_from_app()` 同步，基准是 `last_run.json` 的 `final`，所以它只能在真写入后保存。
+13. 历史清理只在有更新的记录时才执行，否则久不用后首次启动会清空全部历史。
+
+14. `package-for-friend.sh` 的安装脚本复制目录时要去掉结尾斜杠（`${d%/}`），macOS 的 `cp -R dir/ dst/` 只复制内容，模型会散落一层、App 找不到。
+15. `theme.destructive` 是文字色（深色模式下是白色），拿它当按钮底色时文字不能再写白色。
+
+### 界面与使用逻辑（2026-12-22 重做）
+**红线：**
+1. 识别中允许按下录下一句（`handleKeyPress` 的 `canOverlap`）。真实使用 44% 的句子在上一句结束后 1 秒内开始，旧版直接拒绝，连说 5 句丢 2～4 句。结果靠 `pendingASRTask` 串行，保证顺序且模型不被并发调用。流式云端引擎一次只有一个会话，仍要等。
+2. 流水线结束只能调 `voice.transcriptionSettled()`，不许直接写 `state = .ready`——那时下一句可能在录，或服务已关。提示走 `notifyUnlessRecording`。
+3. session / appContext 作为参数传给 `transcribeAndInject`，别从 `voice` 上读，读到的是下一句的。
+4. 新热词插在**最前**，只有前 `asrContextHotwordCap`（30）个传给模型；夜间脚本 `sync_manual_from_app` 同样放最前。
+5. 新规则由 `insertRule` 放到会遮蔽它的短规则之前，别改回 append。
+6. 图标源是 `AppIcon.icon`（深浅两版）。系统默认图标样式不会用深色版，`DockIconController` 在深色系统下换；用户选过图标样式就不插手。启动时别再强设 `.icns`。
+7. 语音服务从 `AppDelegate.applicationDidFinishLaunching` 启动，`openWindow` 从 `MainCommands` 取，都别放回窗口里：登录项启动时系统不建窗口（实测），放窗口里就是开机后按键没反应、菜单打不开主窗口。
+8. 模拟 `⌘V` 时松开事件的 flags 必须是空。带着 `.maskCommand` 会让系统一直认为 ⌘ 按着（实测），鼠标触发键随即被自己的修饰键保护拒绝，真机连说 5 句只出 1 句。假麦克风的测试发现不了，改注入逻辑后要真机连说验证。
+9. 键盘触发键按住时不注入（等松手），鼠标键不用等。
+10. 夜间脚本重启 app 必须确认进程真的起来：刚退出就 `open` 会报 -600。
+11. 字号只用 `SettingsUI.swift` 里的 `Font.vb*`，首页大标题等处用 `vbSong(字号)`。
+
+### 耳机与外放（2026-12-23）
+**红线：**
+1. 蓝牙耳机是系统输入时默认改用电脑麦克风（`builtInMicOverride`，设置页可关）。打开耳机麦克风会让整副耳机切到通话音质，声音变小变闷。合盖时内置麦被硬件切断，自动用回耳机。
+2. 指定输入设备后必须等到 `AVAudioEngineConfigurationChange` 再启动引擎，否则约一半概率引擎自停且无声（实测）。取格式用 `inputFormat`，`outputFormat` 仍是默认设备的。
+3. 设备变更是否要重建用 `needsRebuild` 判断：格式变了以后 `isRunning` 可能仍为 true 但没有数据。重建时清 `lockedInputChannel`，新设备声道少会越界。
+4. 会议混音只走 `MeetingMixer`。两路长度不等时留到下一轮，别补静音；增益慢速跟随，别逐窗归一化（会把底噪放到人声大小）；外放时麦克风里主要是对方声音就关掉麦克风。模拟对话错字率：戴耳机 22.2% → 5.6%，外放 11.8～14.5% → 4.6～4.8%。
+5. 麦克风启动报 `2003329396`：先查 `coreaudiod` 日志有没有 `mlock failed`，那是整机锁定内存快到上限（别的程序占了显存），不是麦克风被占用。`log` 要写 `/usr/bin/log`，zsh 有同名内建。
+6. `--retranscribe` 默认模型必须是本机已有的，否则会静默下载几 GB。
+
+### 术语模式（`ASRModel.terms`，2026-12-22 接入）
+`MoYoYoTech/Qwen3-ASR-1.7B-TermFT-MLX-8bit`，speech-swift 0.0.7 按名字识别规格，直接能加载。90 条合成语音实测（带 App 热词）：0.6B 错字率 7.5% / 术语 72%，原版 1.7B 6.1% / 77%，术语模式 **3.2% / 87%**，中位耗时 108 / 234 / 344 ms。
+**红线：不许给会议用。** 日语会让它陷入循环输出（真实会议片段实测），会议含日语。`ConfigManager.meetingASRModel` 已拦。
 
 ## 注意事项
 

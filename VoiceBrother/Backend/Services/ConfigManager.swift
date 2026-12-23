@@ -57,6 +57,10 @@ final class ConfigManager: ObservableObject, ConfigManagerProtocol {
         get { appConfig.preserveClipboard }
         set { appConfig.preserveClipboard = newValue }
     }
+    var builtInMicWithHeadset: Bool {
+        get { appConfig.builtInMicWithHeadset }
+        set { appConfig.builtInMicWithHeadset = newValue }
+    }
     var typewriterMode: Bool {
         get { appConfig.typewriterMode }
         set { appConfig.typewriterMode = newValue }
@@ -163,7 +167,7 @@ final class ConfigManager: ObservableObject, ConfigManagerProtocol {
     /// anything unknown) falls back to the 0.6B model.
     var meetingASRModel: ASRModel {
         get {
-            guard let m = ASRModel(rawValue: appConfig.meetingASRModel), m.isQwen else { return .small }
+            guard let m = ASRModel(rawValue: appConfig.meetingASRModel), m.isQwen, m != .terms else { return .small }
             return m
         }
         set { appConfig.meetingASRModel = newValue.rawValue }

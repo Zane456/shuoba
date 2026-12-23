@@ -27,8 +27,6 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
     static let vadSilenceThreshold: Double = 0.8 // seconds of silence to trigger cut
     static let vadForceCut: Double = 40.0        // seconds max before force cut
     static let vadOverlap: Double = 0.5          // seconds of overlap at boundaries
-    static let targetRMS: Float = 0.05
-    static let epsilon: Float = 1e-8
 
     // MARK: - Published State
 
@@ -157,11 +155,11 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
         do {
             try fm.createDirectory(atPath: savePath, withIntermediateDirectories: true)
         } catch {
-            state = .error("无法创建保存目录: \(error.localizedDescription)")
+            fail("无法创建保存目录: \(error.localizedDescription)")
             return
         }
         guard fm.isWritableFile(atPath: savePath) else {
-            state = .error("保存目录无写入权限: \(savePath)")
+            fail("保存目录无写入权限: \(savePath)")
             return
         }
 
@@ -223,8 +221,7 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
                     self.recordingTask = nil
                     self.voiceService?.setMeetingActive(false)
                     self.prepareProgress = nil
-                    self.overlay.hide()
-                    self.state = .error("模型加载卡住，请重试")
+                    self.fail("模型加载超时，请重试")
                     return
                 }
             }
@@ -303,11 +300,17 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
                 }
                 self.loadWatchdog?.cancel()
                 self.loadWatchdog = nil
-                self.overlay.hide()
-                self.state = .error("录制失败: \(error.localizedDescription)")
+                self.fail("录音失败，\(error.localizedDescription)")
                 await self.cleanup()
             }
         }
+    }
+
+    /// Meetings usually start from a hotkey with no window open, so the error has
+    /// to show on screen — otherwise the user believes it is recording.
+    private func fail(_ message: String) {
+        state = .error(message)
+        overlay.showBriefMessage("录音出错，\(message)", fontSize: 14, duration: 5)
     }
 
     func stop() {
@@ -368,21 +371,60 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
         }
     }
 
+    // MARK: - Summary
+
+    /// Transcript whose summary failed, for the retry button.
+    private(set) var failedSummaryPath: String?
+
+    func summarize(path: String) {
+        summaryError = nil
+        failedSummaryPath = nil
+        processingMarkdownPath = path
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.summarizer.summarize(transcriptPath: path)
+                NotificationCenter.default.post(name: .meetingFilesDidChange, object: nil)
+            } catch {
+                self.failedSummaryPath = path
+                self.summaryError = error.localizedDescription
+                NSLog("%@", "[MeetingService] Summarization failed: \(error)")
+            }
+            if self.processingMarkdownPath == path {
+                self.processingMarkdownPath = nil
+            }
+        }
+    }
+
     // MARK: - Elapsed Timer
 
     private func startElapsedTimer() {
-        elapsedTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self = self, let start = self.startTime else { return }
                 self.elapsedSeconds = Int(Date().timeIntervalSince(start))
                 self.overlay.updateMeetingElapsed(self.elapsedSeconds)
             }
         }
+        // .common keeps it ticking while a menu is open.
+        RunLoop.main.add(timer, forMode: .common)
+        elapsedTimer = timer
     }
 
     private func stopElapsedTimer() {
         elapsedTimer?.invalidate()
         elapsedTimer = nil
+    }
+
+    /// Flash a warning, then bring the recording bubble back (a brief message
+    /// replaces it and hides itself afterwards).
+    func warnDuringMeeting(_ message: String) {
+        overlay.showBriefMessage(message, fontSize: 14, duration: 5)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_300_000_000)
+            guard let self, self.state == .recording else { return }
+            self.overlay.show(mode: .meeting, preparing: false)
+        }
     }
 
     // MARK: - Waveform Level
@@ -399,8 +441,8 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
 
     private func cleanup() async {
         stopElapsedTimer()
+        audioEngine?.stop()  // before removeTap — see AudioEngineController
         audioEngine?.inputNode.removeTap(onBus: 0)
-        audioEngine?.stop()
         audioEngine = nil
 
         if let stream = scStream {
@@ -441,7 +483,26 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
         }
         voiceService?.setMeetingActive(false)
         processingMarkdownPath = nil
+        // The caller has already set .error; leave it up so the user sees why
+        // recording stopped. toggle() restarts from .error.
+        if case .error = state { return }
         state = .idle
+    }
+}
+
+// MARK: - SCStreamDelegate
+
+extension MeetingService: SCStreamDelegate {
+    /// The system killed the capture stream (display change, permission revoked).
+    /// Mic recording continues, so say so instead of silently losing the other side.
+    nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
+        DebugLog.error("[MeetingService] System audio stream stopped: \(error)")
+        Task { @MainActor in
+            guard self.state == .recording, self.scStream === stream else { return }
+            self.scStream = nil
+            self.transcriptWriter.writeToFile("\n\n> ⚠️ 系统音频采集中断，此后仅录到麦克风。\n\n")
+            self.warnDuringMeeting("系统音频已中断，会议仅录麦克风")
+        }
     }
 }
 

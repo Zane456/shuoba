@@ -2,42 +2,6 @@ import SwiftUI
 import AppKit
 import Combine
 
-// MARK: - Theme Enum
-
-enum AppTheme: String, CaseIterable, Codable, Identifiable {
-    case system   // Follows NSApp.effectiveAppearance (default)
-    case light
-    case dark
-
-    var id: String { rawValue }
-
-    static var selectableCases: [AppTheme] { [.system, .light, .dark] }
-
-    var displayName: String {
-        switch self {
-        case .system: return "跟随系统"
-        case .light:  return "浅色"
-        case .dark:   return "深色"
-        }
-    }
-
-    var pickerSwatch: Color {
-        switch self {
-        case .system: return Color(hex: "FFFFFF")
-        case .light:  return Color(hex: "FFFFFF")
-        case .dark:   return Color(hex: "181818")
-        }
-    }
-
-    var previewColors: [Color] {
-        switch self {
-        case .system: return [Color(hex: "FFFFFF"), Color(hex: "181818")]
-        case .light:  return [Color(hex: "FFFFFF"), Color(hex: "339CFF")]
-        case .dark:   return [Color(hex: "181818"), Color(hex: "339CFF")]
-        }
-    }
-}
-
 // MARK: - CardDepth (legacy; Codex is always flat)
 
 enum CardDepth: Int, CaseIterable, Identifiable {
@@ -54,87 +18,57 @@ enum CardDepth: Int, CaseIterable, Identifiable {
 
 final class ThemeManager: ObservableObject {
 
-    @Published var current: AppTheme {
-        didSet {
-            UserDefaults.standard.set(current.rawValue, forKey: "appTheme")
-            recomputeIsDark()
-        }
-    }
-
     @Published var cardDepth: CardDepth = .flat {
         didSet { UserDefaults.standard.set(cardDepth.rawValue, forKey: "cardDepth") }
     }
 
-    /// Effective dark/light, computed from `current` + system appearance.
-    @Published private(set) var isDark: Bool = false
+    /// Whether the sky is dark enough for white text. Decided by the time of day alone,
+    /// never by the system appearance.
+    @Published private(set) var isDark: Bool
 
-    private var appearanceObserver: NSKeyValueObservation?
+    /// The sky right now. Colours the sidebar, page headers and the recording overlay.
+    @Published private(set) var sky: SkyPalette
+
+    private var skyTimer: Timer?
 
     init() {
-        // Migrate any legacy theme key (e.g. "codex") to .system so existing
-        // users get the new default automatically.
-        if let raw = UserDefaults.standard.string(forKey: "appTheme"),
-           let theme = AppTheme(rawValue: raw) {
-            self.current = theme
-        } else {
-            self.current = .system
-        }
+        let sky = SkyPalette()
+        self.sky = sky
+        self.isDark = sky.hasLightInk
         self.cardDepth = .flat
-        recomputeIsDark()
-        observeSystemAppearance()
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in self?.refreshSky() }
+        timer.tolerance = 15
+        RunLoop.main.add(timer, forMode: .common)
+        skyTimer = timer
+    }
+
+    private func refreshSky() {
+        sky = SkyPalette()
+        if sky.hasLightInk != isDark { isDark = sky.hasLightInk }
     }
 
     deinit {
-        appearanceObserver?.invalidate()
-    }
-
-    private func observeSystemAppearance() {
-        let app = NSApplication.shared
-        appearanceObserver = app.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.recomputeIsDark() }
-        }
-    }
-
-    private func recomputeIsDark() {
-        let newValue: Bool
-        switch current {
-        case .light: newValue = false
-        case .dark:  newValue = true
-        case .system:
-            let appearance = NSApplication.shared.effectiveAppearance
-            newValue = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        }
-        if newValue != isDark {
-            isDark = newValue
-        }
+        skyTimer?.invalidate()
     }
 
     // MARK: - Base scale
 
     private func gray0()    -> Color { Color(hex: "FFFFFF") }
-    private func gray50()   -> Color { Color(hex: "F9F9F9") }
-    private func gray100()  -> Color { Color(hex: "EDEDED") }
     private func gray300()  -> Color { Color(hex: "AFAFAF") }
-    private func gray500()  -> Color { Color(hex: "5D5D5D") }
-    private func gray700()  -> Color { Color(hex: "303030") }
-    private func gray750()  -> Color { Color(hex: "282828") }
-    private func gray800()  -> Color { Color(hex: "212121") }
-    private func gray900()  -> Color { Color(hex: "181818") }
-    private func gray1000() -> Color { Color(hex: "0D0D0D") }
+    private func night()    -> Color { Color(hex: "0F1428") }
+    private func mist()     -> Color { Color(hex: "F6F7F9") }
 
-    private func blue50()   -> Color { Color(hex: "E5F3FF") }
-    private func blue100()  -> Color { Color(hex: "99CEFF") }
-    private func blue300()  -> Color { Color(hex: "339CFF") }
-    private func blue900()  -> Color { Color(hex: "00284D") }
+    private func blue300()  -> Color { Color(hex: "5EA2FF") }
+    private func blue500()  -> Color { Color(hex: "2A6FD0") }
 
     // MARK: - Surfaces
 
-    var windowBackground: Color   { isDark ? gray900() : gray0() }
-    var contentBackground: Color  { isDark ? gray900() : gray0() }
-    var surfaceBackground: Color  { isDark ? gray750() : gray0() }   // cards
-    var sidebarBackground: Color  { isDark ? Color(hex: "121212") : gray50() }
-    var inputBackground: Color    { isDark ? gray800() : gray0() }
-    var tagBackground: Color      { isDark ? Color(white: 1, opacity: 0.06) : Color(white: 0, opacity: 0.05) }
+    var windowBackground: Color   { isDark ? night() : mist() }
+    var contentBackground: Color  { isDark ? night() : mist() }
+    var surfaceBackground: Color  { isDark ? Color(hex: "191F33") : gray0() }   // cards
+    var inputBackground: Color    { isDark ? night() : mist() }   // fields sit inside cards
+    var tagBackground: Color      { isDark ? Color(white: 1, opacity: 0.07) : Color(white: 0, opacity: 0.05) }
+    var rowHover: Color           { foreground(opacity: 0.035) }
 
     // MARK: - Borders
 
@@ -146,22 +80,24 @@ final class ThemeManager: ObservableObject {
 
     // MARK: - Text
 
-    var textPrimary: Color   { isDark ? Color.white : Color(hex: "1A1C1F") }
+    var textPrimary: Color   { isDark ? Color(hex: "EEF2F8") : Color(hex: "17202B") }
     var textSecondary: Color { textPrimary.opacity(0.70) }
-    var textTertiary: Color  { textPrimary.opacity(0.50) }
+    var textTertiary: Color  { textPrimary.opacity(isDark ? 0.50 : 0.64) }
     var textPlaceholder: Color { gray300() }
 
     // MARK: - Accent
 
-    /// Codex brand blue. Used for focus, selection state, icon-accent, links.
-    /// NOT used as primary-button fill — that's `textPrimary`.
-    var accent: Color          { blue300() }
-    var accentSecondary: Color { blue300() }
+    /// Brand blue: selection, links, "on" switches, primary buttons. Light mode
+    /// needs the darker step to stay readable on white.
+    var accent: Color          { isDark ? blue300() : blue500() }
+    var accentSecondary: Color { accent }
+    /// Behind white text; the dark-mode accent is too light for that.
+    var accentFill: Color      { isDark ? Color(hex: "2F6FD6") : accent }
 
-    // MARK: - Sidebar selection
+    // MARK: - On the sky
 
-    var sidebarSelectedBg: Color { isDark ? blue900() : blue50() }
-    var sidebarText: Color { textSecondary }
+    /// Selected page, key names: a lighter patch of the same sky.
+    var skyHighlight: Color { Color.white.opacity(sky.hasLightInk ? 0.14 : 0.45) }
 
     // MARK: - Semantic
 
@@ -174,7 +110,8 @@ final class ThemeManager: ObservableObject {
 
     var destructive: Color           { textPrimary }
     var destructiveBackground: Color { destructive.opacity(0.10) }
-    var stop: Color                  { destructive }
+    /// Inline error / "this won't work" notes.
+    var stop: Color                  { statusFail }
 
     var success: Color           { accent }
     var successBackground: Color { success.opacity(0.10) }
@@ -186,7 +123,7 @@ final class ThemeManager: ObservableObject {
     // (voice/meeting LLM, cloud/local ASR); the menu-bar LLM row can't see
     // `ThemeManager` and hard-codes the same blue/red scheme itself.
     var statusOK: Color   { accent }
-    var statusFail: Color { .red }
+    var statusFail: Color { isDark ? .red : Color(hex: "D62F26") }
 
     var learningOrange: Color     { warning }
     var learningBackground: Color { warning.opacity(0.10) }
@@ -198,10 +135,11 @@ final class ThemeManager: ObservableObject {
 
     // MARK: - Card surface (for glassCard())
 
-    var cardOverlayColor: Color   { surfaceBackground }
+    /// Cards separate from the window by fill alone — no border.
+    var cardOverlayColor: Color   { isDark ? Color(hex: "191F33") : gray0() }
     var cardFillOpacity: Double   { 1.0 }
     var cardMaterial: Material    { .regularMaterial }  // unused; kept for API compat
-    var cardBaseCornerRadius: CGFloat { radiusLg }
+    var cardBaseCornerRadius: CGFloat { 14 }
     var cardBorderWidth: CGFloat  { 1.0 }
     var cardShadowRadius: CGFloat { 0 }
     var cardShadowOpacity: Double { 0 }
@@ -210,26 +148,14 @@ final class ThemeManager: ObservableObject {
 
     /// Off-state track — muted gray that reads in both light & dark.
     var toggleInactive: Color { textPrimary.opacity(0.20) }
-    /// On-state track — Codex uses the primary-button fill (always near-black
-    /// in both light & dark; in dark mode it's `gray-1000` which is darker
-    /// than the window background, giving the toggle visible weight).
-    var toggleActive: Color   { isDark ? gray1000() : textPrimary }
+    /// On-state track. Must be blue: a black track reads as "off" in dark mode.
+    var toggleActive: Color   { accent }
 
     // MARK: - Waveform (recording overlay)
 
     var waveformColor: Color     { accent }
     var waveformColorLow: Color  { accent.opacity(0.35) }
     var waveformColorHigh: Color { accent }
-
-    // MARK: - Typography
-
-    /// All UI chrome uses the system sans (SF Pro / PingFang SC).
-    var fontDesign: Font.Design { .default }
-
-    /// Digits no longer require a separate mono font. Call sites should use
-    /// `.monospacedDigit()` modifier instead of `Font.Design.monospaced`.
-    /// Kept as `.default` so any remaining reads don't switch the typeface.
-    var digitFontDesign: Font.Design { .default }
 
     var bodyWeight: Font.Weight { .regular }
 

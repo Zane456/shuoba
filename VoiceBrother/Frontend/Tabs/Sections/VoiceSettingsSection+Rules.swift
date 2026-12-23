@@ -3,240 +3,129 @@ import SwiftUI
 extension VoiceSettingsSection {
     // MARK: - Replacement Rules
 
-    var replacementRulesView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                SectionHeader(title: "替换规则")
+    private static let collapsedRuleCount = 5
 
-                Spacer()
+    var replacementRulesGroup: some View {
+        // Newest first, with the rule just saved on top wherever it is stored —
+        // storage order decides which rule applies first.
+        var rules = Array(configManager.replacements.reversed())
+        if let index = rules.firstIndex(where: { $0.id == lastTouchedRuleId }) {
+            rules.insert(rules.remove(at: index), at: 0)
+        }
+        let shown = rulesExpanded ? rules : Array(rules.prefix(Self.collapsedRuleCount))
 
-                Button {
-                    withAnimation {
-                        showNewRuleEditor = true
-                        newRuleFrom = ""
-                        newRuleTo = ""
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 11))
-                        Text("添加规则")
-                            .font(.system(size: 12))
-                    }
-                    .foregroundColor(theme.accentSecondary)
-                }
-                .buttonStyle(.plain)
+        return SettingsGroup(title: "自动更正") {
+            LinkButton("添加") {
+                showNewRuleEditor = true
+                newRuleFrom = ""
+                newRuleTo = ""
             }
-
-            Text("识别后自动替换的文字")
-                .font(.system(size: 12))
-                .foregroundColor(theme.textSecondary)
-
+        } content: {
             if showNewRuleEditor {
-                newRuleEditorRow
+                RuleEditor(from: $newRuleFrom, to: $newRuleTo,
+                           onSave: addRule, onCancel: { showNewRuleEditor = false })
+                if !rules.isEmpty { RowDivider() }
+            } else if rules.isEmpty {
+                Text("添加常见的识别错误，之后自动更正")
+                    .font(.vbBody)
+                    .foregroundColor(theme.textTertiary)
+                    .padding(16)
             }
 
-            // Fixed-height scroll box so a long rule list doesn't stretch the
-            // whole page. Newest rules first (storage stays append-ordered;
-            // only the display is reversed).
-            ScrollView {
-                VStack(spacing: 6) {
-                    ForEach(configManager.replacements.reversed()) { rule in
-                        if editingRuleId == rule.id {
-                            editingRuleRow(rule)
-                        } else {
-                            ruleRow(rule)
+            LazyVStack(spacing: 0) {
+                ForEach(Array(shown.enumerated()), id: \.element.id) { index, rule in
+                    if index > 0 { RowDivider() }
+                    if editingRuleId == rule.id {
+                        RuleEditor(from: $editFrom, to: $editTo,
+                                   onSave: { saveEdit(rule) }, onCancel: { editingRuleId = nil })
+                    } else {
+                        RuleRow(rule: rule) {
+                            editingRuleId = rule.id
+                            editFrom = rule.from
+                            editTo = rule.to
+                        } onDelete: {
+                            removeRule(rule)
                         }
                     }
                 }
-                .padding(8)
             }
-            .frame(height: 300)
-            .background(theme.inputBackground)
-            .cornerRadius(10)
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(theme.border, lineWidth: 1)
-            )
+
+            if rules.count > Self.collapsedRuleCount {
+                RowDivider()
+                LinkButton(rulesExpanded ? "收起" : "展开全部 \(rules.count) 条") { rulesExpanded.toggle() }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+            }
         }
     }
+}
 
-    private var newRuleEditorRow: some View {
-        HStack(spacing: 8) {
-            TextField("错误词", text: $newRuleFrom)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(width: 140)
-                .background(theme.inputBackground)
-                .cornerRadius(6)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(theme.accentSecondary, lineWidth: 1)
-                )
+private struct RuleRow: View {
+    @EnvironmentObject private var theme: ThemeManager
+    @State private var isHovering = false
+    let rule: ReplacementRule
+    let onEdit: () -> Void
+    let onDelete: () -> Void
 
-            Image(systemName: "arrow.right")
-                .font(.system(size: 11))
-                .foregroundColor(theme.textSecondary)
-
-            TextField("正确词", text: $newRuleTo)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(width: 140)
-                .background(theme.inputBackground)
-                .cornerRadius(6)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(theme.accentSecondary, lineWidth: 1)
-                )
-                .onSubmit {
-                    addRule()
-                }
-
-            Button {
-                addRule()
-            } label: {
-                Text("保存")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(theme.accent)
-                    .cornerRadius(6)
-            }
-            .buttonStyle(.plain)
-            .disabled(newRuleFrom.trimmingCharacters(in: .whitespaces).isEmpty || newRuleTo.trimmingCharacters(in: .whitespaces).isEmpty)
-
-            Button {
-                withAnimation {
-                    showNewRuleEditor = false
-                }
-            } label: {
-                Text("取消")
-                    .font(.system(size: 12))
-                    .foregroundColor(theme.textSecondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(12)
-        .glassCard(cornerRadius: 10, borderColor: theme.accentSecondary)
-    }
-
-    private func ruleRow(_ rule: ReplacementRule) -> some View {
-        HStack(spacing: 8) {
-            Text(rule.from)
-                .font(.system(size: 13))
-                .foregroundColor(theme.destructive)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(theme.destructiveBackground)
-                .cornerRadius(6)
-
-            Image(systemName: "arrow.right")
-                .font(.system(size: 11))
-                .foregroundColor(theme.textSecondary)
-
-            Text(rule.to)
-                .font(.system(size: 13))
-                .foregroundColor(theme.accent)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(theme.successBackground)
-                .cornerRadius(6)
-
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(rule.from).foregroundColor(theme.textSecondary)
+            Image(systemName: "arrow.right").font(.system(size: 10)).foregroundColor(theme.textTertiary)
+            Text(rule.to).foregroundColor(theme.textPrimary)
             Spacer()
-
-            Button {
-                withAnimation {
-                    editingRuleId = rule.id
-                    editFrom = rule.from
-                    editTo = rule.to
-                }
-            } label: {
-                Image(systemName: "pencil")
-                    .font(.system(size: 11))
-                    .foregroundColor(theme.textSecondary)
+            HStack(spacing: 4) {
+                icon("pencil", "修改", onEdit)
+                icon("trash", "删除", onDelete)
             }
-            .buttonStyle(.plain)
-
-            Button {
-                removeRule(rule)
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 11))
-                    .foregroundColor(theme.destructive)
-            }
-            .buttonStyle(.plain)
+            .opacity(isHovering ? 1 : 0)
+            .allowsHitTesting(isHovering)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .glassCard(cornerRadius: 10)
+        .font(.vbBody)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 38)
+        .background(isHovering ? theme.rowHover : .clear)
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
+        .contextMenu {
+            Button("修改", action: onEdit)
+            Button("删除", role: .destructive, action: onDelete)
+        }
     }
 
-    private func editingRuleRow(_ rule: ReplacementRule) -> some View {
-        HStack(spacing: 8) {
-            TextField("错误词", text: $editFrom)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(width: 140)
-                .background(theme.inputBackground)
-                .cornerRadius(6)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(theme.accentSecondary, lineWidth: 1)
-                )
-
-            Image(systemName: "arrow.right")
-                .font(.system(size: 11))
+    private func icon(_ name: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.system(size: 12))
                 .foregroundColor(theme.textSecondary)
-
-            TextField("正确词", text: $editTo)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(width: 140)
-                .background(theme.inputBackground)
-                .cornerRadius(6)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(theme.accentSecondary, lineWidth: 1)
-                )
-
-            Button {
-                saveEdit(rule)
-            } label: {
-                Text("保存")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(theme.accent)
-                    .cornerRadius(6)
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                withAnimation {
-                    editingRuleId = nil
-                }
-            } label: {
-                Text("取消")
-                    .font(.system(size: 12))
-                    .foregroundColor(theme.textSecondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-            }
-            .buttonStyle(.plain)
+                .frame(width: 26, height: 24)
+                .contentShape(Rectangle())
         }
-        .padding(12)
-        .glassCard(cornerRadius: 10, borderColor: theme.accentSecondary)
+        .buttonStyle(PressStyle())
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+private struct RuleEditor: View {
+    @EnvironmentObject private var theme: ThemeManager
+    @Binding var from: String
+    @Binding var to: String
+    let onSave: () -> Void
+    let onCancel: () -> Void
+
+    private var isIncomplete: Bool {
+        from.trimmingCharacters(in: .whitespaces).isEmpty || to.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            TextField("识别结果", text: $from).fieldStyle()
+            Image(systemName: "arrow.right").font(.system(size: 10)).foregroundColor(theme.textTertiary)
+            TextField("更正为", text: $to).fieldStyle().onSubmit(onSave)
+            LinkButton("保存", action: onSave).disabled(isIncomplete)
+            LinkButton("取消", action: onCancel)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     }
 }

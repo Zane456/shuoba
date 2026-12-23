@@ -1,4 +1,6 @@
 import AVFoundation
+import IOKit
+import Accelerate
 import AudioToolbox
 import CoreAudio
 import Foundation
@@ -42,7 +44,10 @@ final class AudioEngineController {
     }
 
     /// Per-recording flag so the fast-recovery rebuild only runs once.
-    var audioRecoveryAttempted = false
+    var audioRecoveryAttempted = false {
+        didSet { if !audioRecoveryAttempted { deviceChangeRebuilds = 0 } }
+    }
+    private var deviceChangeRebuilds = 0
 
     /// Observer for `AVAudioEngineConfigurationChange`. Fires when the underlying
     /// audio device's config changes — typically when another app (WeChat, Zoom,
@@ -150,7 +155,7 @@ final class AudioEngineController {
                 // never freeze the UI either (it runs at launch and after each
                 // keep-alive expiry).
                 let format: AVAudioFormat = await Task.detached(priority: .userInitiated) {
-                    engine.inputNode.outputFormat(forBus: 0)
+                    Self.configureInput(of: engine)
                 }.value
                 guard format.sampleRate > 0 else { return }
 
@@ -198,7 +203,7 @@ final class AudioEngineController {
         // it off the main thread: a slow/wedged coreaudiod then merely delays
         // the recording instead of freezing the whole UI for tens of seconds.
         let format: AVAudioFormat = await Task.detached(priority: .userInitiated) {
-            engine.inputNode.outputFormat(forBus: 0)
+            Self.configureInput(of: engine)
         }.value
         let inputNode = engine.inputNode
         debugLog("Audio format: sampleRate=\(format.sampleRate), channels=\(format.channelCount), bits=\(format.streamDescription.pointee.mBitsPerChannel), bluetooth=\(Self.isCurrentInputBluetooth())")
@@ -270,15 +275,8 @@ final class AudioEngineController {
             } else if let locked = self.lockedInputChannel {
                 sourceChannel = locked
             } else {
-                var perChannelRMS = [Float](repeating: 0, count: channelCount)
-                var best = 0
-                for c in 0..<channelCount {
-                    let p = srcChannels[c]
-                    var sum: Float = 0
-                    for i in 0..<frameLength { sum += p[i] * p[i] }
-                    perChannelRMS[c] = sqrtf(sum / Float(max(frameLength, 1)))
-                    if perChannelRMS[c] > perChannelRMS[best] { best = c }
-                }
+                let perChannelRMS = Self.channelLevels(buffer)
+                let best = perChannelRMS.indices.max { perChannelRMS[$0] < perChannelRMS[$1] } ?? 0
                 sourceChannel = best
                 if perChannelRMS[best] > self.channelLockRMSThreshold {
                     self.lockedInputChannel = best
@@ -344,10 +342,8 @@ final class AudioEngineController {
             }
 
             // Convert to 16kHz mono Float32 (monoBuffer 已在本回调开头降混好)
-            let frameCount = AVAudioFrameCount(Double(buffer.frameLength) * 16000.0 / format.sampleRate)
-            // Skip empty buffers — allocating with capacity 1 would yield an
-            // unusable buffer whose floatChannelData pointer can't be safely read.
-            guard frameCount > 0 else { return }
+            // +64: room for samples the resampler held back from the previous buffer.
+            let frameCount = AVAudioFrameCount(Double(buffer.frameLength) * 16000.0 / format.sampleRate) + 64
             guard let convertedBuffer = AVAudioPCMBuffer(
                 pcmFormat: targetFormat,
                 frameCapacity: frameCount
@@ -357,7 +353,12 @@ final class AudioEngineController {
             }
 
             var error: NSError?
+            // The converter asks for more input while priming. Handing it the same
+            // buffer again duplicated the first ~100ms of every recording.
+            var supplied = false
             let status = converter.convert(to: convertedBuffer, error: &error) { _, outStatus in
+                guard !supplied else { outStatus.pointee = .noDataNow; return nil }
+                supplied = true
                 outStatus.pointee = .haveData
                 return monoBuffer
             }
@@ -368,7 +369,7 @@ final class AudioEngineController {
             }
 
             // Extract float samples as Data
-            if let channelData = convertedBuffer.floatChannelData {
+            if let channelData = convertedBuffer.floatChannelData, convertedBuffer.frameLength > 0 {
                 let floatCount = Int(convertedBuffer.frameLength)
                 let data = Data(bytes: channelData[0], count: floatCount * MemoryLayout<Float>.size)
                 self.chunkStore.appendAudioChunk(data)
@@ -379,8 +380,6 @@ final class AudioEngineController {
                     let pcm = volcEngine.floatToPCM16(samples)
                     volcEngine.feedAudio(pcm)
                 }
-            } else {
-                DebugLog.write("[VoiceService] Audio tap: no channel data in converted buffer (frameLength=\(convertedBuffer.frameLength))")
             }
         }
 
@@ -400,11 +399,17 @@ final class AudioEngineController {
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self, weak engine] _ in
             Task { @MainActor in
-                guard let self else { return }
-                guard self.voice?.isRecording ?? false else { return }
-                await self.attemptAudioEngineRecovery(reason: "AVAudioEngineConfigurationChange (device format changed mid-recording)")
+                guard let self, let engine, engine === self.audioEngine else { return }
+                let broken = await Task.detached { Self.needsRebuild(engine, tappedWith: format) }.value
+                guard broken, engine === self.audioEngine else { return }
+                guard self.voice?.isRecording ?? false else {
+                    // Kept warm for the next press, but its device is gone.
+                    self.stopAudioEngineImmediately()
+                    return
+                }
+                await self.attemptAudioEngineRecovery(deviceChanged: true, reason: "input device changed mid-recording")
             }
         }
     }
@@ -413,20 +418,28 @@ final class AudioEngineController {
     /// when the first engine failed to deliver any samples (mic was occupied at
     /// startup) and as a recovery from `AVAudioEngineConfigurationChange` (another
     /// app released the device mid-recording, system flipped formats).
-    func attemptAudioEngineRecovery(reason: String) async {
+    func attemptAudioEngineRecovery(deviceChanged: Bool = false, reason: String) async {
         guard voice?.isRecording ?? false else { return }
         ASRLogger.shared.event(.audioEngineRecoveryAttempt, sessionID: voice?.currentSessionID,
                                props: ["reason": reason,
                                        "alreadyAttempted": audioRecoveryAttempted])
-        guard !audioRecoveryAttempted else {
+        if deviceChanged { deviceChangeRebuilds += 1 }
+        guard deviceChanged ? deviceChangeRebuilds <= 5 : !audioRecoveryAttempted else {
             debugLog("Audio engine recovery skipped — already attempted this session (\(reason))")
             return
         }
         audioRecoveryAttempted = true
         debugLog("Audio engine recovery: rebuilding engine — \(reason)")
         stopAudioEngineImmediately()
+        lockedInputChannel = nil  // the new device may have fewer channels
         do {
-            try await startAudioEngine()
+            // A device that has just appeared needs a moment before it opens.
+            for attempt in 1... {
+                do { try await startAudioEngine(); break } catch {
+                    guard attempt < 6, voice?.isRecording ?? false else { throw error }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+            }
             // The recording may have ended (key release / ESC / meeting) during
             // the rebuild's cold-start await — don't leave a resurrected engine.
             guard voice?.isRecording ?? false else {
@@ -436,7 +449,8 @@ final class AudioEngineController {
             }
             debugLog("Audio engine recovery: rebuild succeeded")
         } catch {
-            debugError("Audio engine recovery: rebuild FAILED: \(error) — health check will abort if still no audio")
+            debugError("Audio engine recovery: rebuild FAILED: \(error)")
+            voice?.microphoneLost()
         }
     }
 
@@ -494,24 +508,16 @@ final class AudioEngineController {
 
     // MARK: - Input Device Selection
 
-    /// Returns `true` if the current system default input device is a Bluetooth mic
-    /// (AirPods, generic BT headset, etc.). When true, downstream timing parameters
-    /// — prewarm length, health-check window, leading-silence skip — get widened to
-    /// accommodate the slow A2DP→HFP/SCO switch.
-    ///
-    /// The transport type is read fresh each call (not cached) because the user can
-    /// connect/disconnect AirPods mid-session and we want to react.
+    /// Whether recording goes through a Bluetooth mic. When true, downstream timing —
+    /// prewarm length, health-check window, leading-silence skip — is widened for the
+    /// slow A2DP→HFP/SCO switch. Read fresh each call: headsets come and go.
     nonisolated static func isCurrentInputBluetooth() -> Bool {
-        guard let transport = currentDefaultInputTransportType() else { return false }
-        return transport == kAudioDeviceTransportTypeBluetooth
-            || transport == kAudioDeviceTransportTypeBluetoothLE
+        guard let input = defaultInputDeviceID(), isBluetooth(input) else { return false }
+        return builtInMicOverride() == nil
     }
 
-    /// Look up the system default input device and return its CoreAudio transport type.
-    /// Returns nil if no default input is set (rare — usually only on freshly booted
-    /// machines with no mic at all).
-    nonisolated private static func currentDefaultInputTransportType() -> UInt32? {
-        var defaultAddr = AudioObjectPropertyAddress(
+    nonisolated private static func defaultInputDeviceID() -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultInputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
@@ -519,58 +525,99 @@ final class AudioEngineController {
         var deviceID: AudioDeviceID = 0
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject), &defaultAddr, 0, nil, &size, &deviceID
+            AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID
         ) == noErr, deviceID != 0 else { return nil }
+        return deviceID
+    }
 
-        var transportAddr = AudioObjectPropertyAddress(
+    nonisolated private static func isBluetooth(_ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyTransportType,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
         var transport: UInt32 = 0
-        var transportSize = UInt32(MemoryLayout<UInt32>.size)
-        guard AudioObjectGetPropertyData(
-            deviceID, &transportAddr, 0, nil, &transportSize, &transport
-        ) == noErr else { return nil }
-        return transport
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else { return false }
+        return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
     }
 
-    /// Find the MacBook's built-in microphone and bind `engine`'s inputNode to it.
-    /// Falls back silently if the built-in mic can't be located (e.g. headless Mac mini),
-    /// in which case AVAudioEngine uses the system default — better than crashing.
-    ///
-    /// Why this exists: on macOS, when AirPods/any Bluetooth mic is the system
-    /// default, AVAudioEngine's input path grabs it and switches the headset
-    /// into HFP/SCO mode (16 kHz mono, phone-call audio). That link is unstable
-    /// and frequently delivers all-zero buffers — which is what we observed in
-    /// production logs (`tapFired=47, RMS=0.0`). Forcing built-in bypasses the
-    /// problem entirely and keeps A2DP intact for music playback in headphones.
-    ///
-    /// NOTE: Currently unused — we now respect the user's chosen input device
-    /// (including AirPods) and absorb the SCO-link cost via Bluetooth-aware
-    /// timing. Kept around in case we want a "force built-in" toggle later.
-    nonisolated private static func forceInputToBuiltInMic(engine: AVAudioEngine, debug: ((String) -> Void)?) {
-        guard let deviceID = findBuiltInInputDeviceID() else {
-            debug?("forceInputToBuiltInMic: no built-in input device found, using system default")
-            return
-        }
-        guard let audioUnit = engine.inputNode.audioUnit else {
-            debug?("forceInputToBuiltInMic: inputNode.audioUnit is nil")
-            return
-        }
-        var id = deviceID
-        let status = AudioUnitSetProperty(
-            audioUnit,
-            kAudioOutputUnitProperty_CurrentDevice,
-            kAudioUnitScope_Global,
-            0,
-            &id,
-            UInt32(MemoryLayout<AudioDeviceID>.size)
+    /// The Mac's own microphone, when it should stand in for a Bluetooth headset's.
+    /// Opening a headset's mic switches the whole headset to call quality: music turns
+    /// quiet and muffled, and the first second or two of speech is lost.
+    /// nil = record from the system default input.
+    /// `unlessHeadsetInUse`: a call already runs through the headset mic, so there is
+    /// nothing left to protect and that mic is closer to the mouth.
+    nonisolated static func builtInMicOverride(unlessHeadsetInUse: Bool = false) -> AudioDeviceID? {
+        guard UserDefaults.standard.object(forKey: "builtInMicWithHeadset") as? Bool ?? true,
+              let input = defaultInputDeviceID(), isBluetooth(input),
+              !(unlessHeadsetInUse && isRunningSomewhere(input)),
+              !isLidClosed() else { return nil }
+        return findBuiltInInputDeviceID()
+    }
+
+    /// The built-in mic is cut off in hardware while the lid is closed.
+    nonisolated private static func isLidClosed() -> Bool {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return false }
+        defer { IOObjectRelease(root) }
+        return IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? Bool ?? false
+    }
+
+    nonisolated private static func isRunningSomewhere(_ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
         )
-        if status == noErr {
-            debug?("forceInputToBuiltInMic: bound to deviceID=\(deviceID)")
-        } else {
-            debug?("forceInputToBuiltInMic: AudioUnitSetProperty failed, status=\(status)")
+        var running: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &running) == noErr && running != 0
+    }
+
+    /// Points `engine` at `builtInMicOverride()` if there is one and returns the
+    /// format to tap with. After a device override only `inputFormat` is right:
+    /// `outputFormat` still describes the default device, and a mismatched tap traps.
+    nonisolated static func configureInput(of engine: AVAudioEngine, unlessHeadsetInUse: Bool = false) -> AVAudioFormat {
+        let input = engine.inputNode
+        if let builtIn = builtInMicOverride(unlessHeadsetInUse: unlessHeadsetInUse) {
+            // The engine answers the switch with a configuration change ~0.1s later that
+            // stops it if already started — silently, no audio. Let that pass first.
+            let settled = DispatchSemaphore(value: 0)
+            let observer = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+            ) { _ in settled.signal() }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            for _ in 0..<4 {  // refused now and then right after another engine closed
+                do {
+                    try input.auAudioUnit.setDeviceID(builtIn)
+                    _ = settled.wait(timeout: .now() + 0.3)
+                    return input.inputFormat(forBus: 0)
+                } catch {
+                    DebugLog.warn("[Audio] could not switch to the built-in mic: \(error)")
+                    usleep(60_000)
+                }
+            }
+        }
+        return input.outputFormat(forBus: 0)
+    }
+
+    /// Whether an `AVAudioEngineConfigurationChange` really broke `engine`. It is also
+    /// posted right after a device override, with nothing changed; and after a format
+    /// change `isRunning` can stay true while no audio arrives any more.
+    nonisolated static func needsRebuild(_ engine: AVAudioEngine, tappedWith format: AVAudioFormat) -> Bool {
+        let now = engine.inputNode.inputFormat(forBus: 0)
+        return !engine.isRunning || now.sampleRate != format.sampleRate || now.channelCount != format.channelCount
+    }
+
+    /// RMS of every channel; the loudest one carries the voice (see the tap).
+    nonisolated static func channelLevels(_ buffer: AVAudioPCMBuffer) -> [Float] {
+        guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return [] }
+        return (0..<Int(buffer.format.channelCount)).map {
+            var rms: Float = 0
+            vDSP_rmsqv(channels[$0], 1, &rms, vDSP_Length(buffer.frameLength))
+            return rms
         }
     }
 

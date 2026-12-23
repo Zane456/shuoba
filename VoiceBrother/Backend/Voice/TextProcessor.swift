@@ -51,18 +51,9 @@ enum TextProcessor {
     ///   any consecutive repeat (preserves the "我我我" emphasis pattern but
     ///   kills "我我我我我我…我").
     static func collapseRepeats(in text: String) -> String {
-        let loopCollapsed = collapseRepeatedSubstrings(text)
+        let loopCollapsed = FillerRemover.collapseRepetitions(text)
         let charCollapsed = collapseSingleCharRuns(loopCollapsed)
         return collapseSentenceRuns(charCollapsed)
-    }
-
-    private static func collapseRepeatedSubstrings(_ text: String) -> String {
-        let pattern = #"(.{1,12}?)\1{2,}"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
-            return text
-        }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
     }
 
     private static func collapseSingleCharRuns(_ text: String) -> String {
@@ -80,7 +71,8 @@ enum TextProcessor {
             }
             // Keep at most maxRun copies of any character run; drop the rest.
             // Preserves the "我我我" emphasis pattern, kills "我我我我我…" runaways.
-            if run <= maxRun {
+            // Digits/letters are exempt: 10000 is a number, not a loop.
+            if run <= maxRun || FillerRemover.isAlphanumeric(ch) {
                 out.append(ch)
             }
         }

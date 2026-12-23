@@ -14,10 +14,28 @@ final class TranscriptionPipeline {
     private let chunkStore: VoiceAudioChunkStore
     private let feedbackPlayer: FeedbackSoundPlayer
 
-    /// Hard ceiling on a single transcribe call before we surface "timeout"
-    /// to the user. Normal latency is well under 1 s even on the 1.7B model;
-    /// 15 s gives a generous margin for legitimate post-idle slow paths.
-    private static let transcribeTimeoutSeconds: UInt64 = 15
+    /// Ceiling on a single transcribe call before we surface "timeout" to the
+    /// user: a generous base for post-idle slow paths, plus the audio's own
+    /// length. Cloud upload carries its own 45 s request timeout.
+    private static func transcribeTimeout(for engine: any ASREngineProtocol, audioSeconds: Double) -> Double {
+        engine is OpenAIWhisperASREngine ? 60 : 20 + audioSeconds
+    }
+
+    /// Wait for `task`, giving up after `seconds`. A task group can't do this: it
+    /// always waits for every child, and a blocked transcribe never finishes early.
+    private static func value(of task: Task<String, Never>, timeout seconds: Double) async -> String? {
+        await withCheckedContinuation { continuation in
+            let resumed = ThreadSafeFlag()
+            let finish: @Sendable (String?) -> Void = { result in
+                if resumed.setIfClear() { continuation.resume(returning: result) }
+            }
+            Task.detached { finish(await task.value) }
+            Task.detached {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                finish(nil)
+            }
+        }
+    }
 
     init(voice: VoiceService,
          configManager: ConfigManager,
@@ -39,24 +57,25 @@ final class TranscriptionPipeline {
         // instant the user let go. Error paths re-show via showBriefMessage.
 
         let session = voice?.currentSessionID
+        let appContext = voice?.recordingAppContext
         ASRLogger.shared.event(.finalReceived, sessionID: session,
                                props: ["engine": "volcano", "len": text.count])
 
         guard !text.isEmpty else {
             ASRLogger.shared.event(.asrFinished, sessionID: session,
                                    props: ["empty": true])
-            voice?.state = .ready
+            voice?.transcriptionSettled()
             return
         }
 
         var processedText = processTranscript(text, session: session)
 
         guard !processedText.isEmpty else {
-            voice?.state = .ready
+            voice?.transcriptionSettled()
             return
         }
 
-        voice?.state = .ready
+        voice?.transcriptionSettled()
 
         // LLM polish
         let notes = configManager.localLLMNotes
@@ -67,7 +86,7 @@ final class TranscriptionPipeline {
            provider != .none {
             let creds = configManager.llmCredentials[provider.rawValue] ?? ProviderCredentials()
             // 抄豆包：把场景 + 最近历史 + 热词 + 自学习词 + 英文术语都喂给 LLM polish。
-            let polishContext = await buildPolishContext(notes: notes)
+            let polishContext = await buildPolishContext(notes: notes, appContext: appContext)
             polisher = LLMClient(provider: provider, credentials: creds, polishContext: polishContext)
         } else {
             polisher = nil
@@ -103,7 +122,8 @@ final class TranscriptionPipeline {
         }
 
         await injectFinalText(processedText, session: session, engineName: "volcano")
-        feedbackPlayer.playEndSound()
+        // Not while the next sentence is recording: the mic would pick it up.
+        if voice?.isRecording != true { feedbackPlayer.playEndSound() }
 
         let duration = voice?.recordingStartTime.map { Date().timeIntervalSince($0) } ?? 0
         // Keep raw ASR alongside processed output — the self-learning engine
@@ -122,6 +142,12 @@ final class TranscriptionPipeline {
     private func injectFinalText(_ processed: String,
                                  session: UUID?,
                                  engineName: String) async {
+        // With a keyboard trigger the next sentence may be recording right now, i.e.
+        // ⌘/⌥ is physically down and would combine with the simulated keys. Wait for
+        // the release. Mouse triggers have no such conflict.
+        if TriggerKey(rawValue: configManager.triggerKey)?.mouseButtonNumber == nil {
+            while voice?.isRecording == true { try? await Task.sleep(nanoseconds: 20_000_000) }
+        }
         ASRLogger.shared.event(.injectStarted, sessionID: session,
                                props: ["len": processed.count,
                                        "mode": configManager.typewriterMode ? "typewriter" : "paste",
@@ -132,7 +158,8 @@ final class TranscriptionPipeline {
             await Task.detached(priority: .userInitiated) {
                 TextInjector.typeTextProgressive(processed)
             }.value
-            voice?.overlay.hide()
+            // The next sentence may already be recording; its overlay stays.
+            if voice?.isRecording != true { voice?.overlay.hide() }
             ASRLogger.shared.event(.panelHidden, sessionID: session,
                                    props: ["reason": "typewriter_done"])
         } else {
@@ -141,7 +168,9 @@ final class TranscriptionPipeline {
         ASRLogger.shared.event(.injectCompleted, sessionID: session)
     }
 
-    func transcribeAndInject(chunks: [Data]) async {
+    /// `session` / `appContext` belong to the recording being transcribed — by now
+    /// the next one may have started and replaced the values on `voice`.
+    func transcribeAndInject(chunks: [Data], session: UUID?, appContext: String?) async {
         // No defer { hide() } — the overlay was already hidden the moment
         // the user released the key. Only the error paths below need to
         // re-surface it via showBriefMessage.
@@ -150,14 +179,15 @@ final class TranscriptionPipeline {
 
         guard !chunks.isEmpty else {
             debugLog("transcribeAndInject SKIPPED: chunks empty — mic delivered no audio")
-            voice?.overlay.showBriefMessage("麦克风无输入，可能被其他 app 占用")
-            voice?.state = .ready
+            voice?.notifyUnlessRecording("麦克风无输入，可能被其他 app 占用")
+            voice?.transcriptionSettled()
             return
         }
 
         guard let engine = voice?.asrEngine else {
             debugLog("transcribeAndInject SKIPPED: asrEngine is nil")
-            voice?.state = .error("模型未加载")
+            // A stop() during the wait also lands here; that is not an error.
+            if voice?.state == .transcribing { voice?.state = .error("模型未加载") }
             return
         }
 
@@ -165,8 +195,8 @@ final class TranscriptionPipeline {
 
         guard !allSamples.isEmpty else {
             debugLog("transcribeAndInject SKIPPED: allSamples empty after merge (skipSamples=\(chunkStore.skipSamples))")
-            voice?.overlay.showBriefMessage("录音过短，没捕获到声音")
-            voice?.state = .ready
+            voice?.notifyUnlessRecording("未录到声音，请按住按键说话")
+            voice?.transcriptionSettled()
             return
         }
 
@@ -177,8 +207,8 @@ final class TranscriptionPipeline {
         // when said quickly.)
         guard allSamples.count >= 2400 else {
             debugLog("transcribeAndInject SKIPPED: too short, samples=\(allSamples.count) (need ≥2400)")
-            voice?.overlay.showBriefMessage("录音过短（不到 0.15 秒）")
-            voice?.state = .ready
+            voice?.notifyUnlessRecording("录音过短，请按住按键说话")
+            voice?.transcriptionSettled()
             return
         }
 
@@ -195,8 +225,8 @@ final class TranscriptionPipeline {
         // normalised up just below.
         guard rms > 0.0002 else {
             debugLog("transcribeAndInject SKIPPED: silent audio, RMS=\(rms), samples=\(allSamples.count)")
-            voice?.overlay.showBriefMessage("麦克风无输入，可能被其他 app 占用")
-            voice?.state = .ready
+            voice?.notifyUnlessRecording("麦克风无输入，可能被其他 app 占用")
+            voice?.transcriptionSettled()
             return
         }
 
@@ -219,7 +249,7 @@ final class TranscriptionPipeline {
 
         // Build hotwords context string
         let hotwords = configManager.hotwords
-        let capturedContext = Self.buildHotwordContext(hotwords, appName: voice?.recordingAppContext)
+        let capturedContext = Self.buildHotwordContext(hotwords, appName: appContext)
 
         // Apple's recognizer is locale-bound and cannot auto-detect, so pass the
         // user's chosen voice-input language. Qwen3-ASR is multilingual — keep
@@ -229,7 +259,9 @@ final class TranscriptionPipeline {
             ? configManager.voiceInputLanguage.asrLanguageHint
             : nil
 
-        let session = voice?.currentSessionID
+        // Spoken length. Not measured after injection: that would add ASR + polish
+        // time, and by then recordingStartTime may belong to the next recording.
+        let duration = Double(allSamples.count) / 16000
         let engineName = String(describing: type(of: engine))
         ASRLogger.shared.event(.asrStarted, sessionID: session,
                                props: ["engine": engineName,
@@ -253,20 +285,11 @@ final class TranscriptionPipeline {
         voice?.currentTranscribeTask = transcribeTask
 
         // Race the transcribe against a hard timeout. The MLX call itself is
-        // synchronous and not cancellable, so when the timeout wins we just
-        // abandon the orphan task — it will finish on its own and its result
-        // is discarded.
-        let timeoutNs = Self.transcribeTimeoutSeconds * 1_000_000_000
-        let textOpt: String? = await withTaskGroup(of: String?.self) { group -> String? in
-            group.addTask { await transcribeTask.value }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: timeoutNs)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
+        // synchronous and not cancellable, so when the timeout wins we stop
+        // waiting; if it does finish later the text goes to history instead of
+        // being typed into whatever is focused by then.
+        let timeout = Self.transcribeTimeout(for: engine, audioSeconds: Double(allSamples.count) / 16000)
+        let textOpt = await Self.value(of: transcribeTask, timeout: timeout)
 
         guard let text = textOpt else {
             voice?.currentTranscribeTask = nil
@@ -274,10 +297,18 @@ final class TranscriptionPipeline {
                                    props: ["engine": engineName,
                                            "dur_ms": ASRLogger.durMs(since: asrStart),
                                            "reason": "timeout",
-                                           "timeout_s": Self.transcribeTimeoutSeconds])
-            debugError("transcribeAndInject TIMEOUT after \(Self.transcribeTimeoutSeconds)s — MLX likely wedged (long idle?). Reload model to recover.")
-            voice?.overlay.showBriefMessage("识别超时，请重新切换模型试试")
-            voice?.state = .ready
+                                           "timeout_s": Int(timeout)])
+            debugError("transcribeAndInject TIMEOUT after \(Int(timeout))s — MLX likely wedged (long idle?). Reload model to recover.")
+            voice?.notifyUnlessRecording("识别超时，结果将保存至历史")
+            voice?.transcriptionSettled()
+            let model = voice?.loadedModelLabel ?? ""
+            Task {
+                let late = await transcribeTask.value
+                let processed = processTranscript(late, session: session)
+                guard !processed.isEmpty else { return }
+                await historyStore.insert(TranscriptionRecord(
+                    text: processed, duration: duration, rawText: late, model: model))
+            }
             return
         }
         voice?.currentTranscribeTask = nil
@@ -308,15 +339,15 @@ final class TranscriptionPipeline {
         guard !processedText.isEmpty, !isHotwordHallucination, !isSilenceHallucination else {
             debugLog("transcribeAndInject SKIPPED: processedText empty=\(processedText.isEmpty), isHotwordHallucination=\(isHotwordHallucination), isSilenceHallucination=\(isSilenceHallucination)")
             let msg = isSilenceHallucination
-                ? "没识别到有效语音，请检查麦克风"
-                : (processedText.isEmpty ? "没识别到内容，请重试" : "识别异常，请重试")
-            voice?.overlay.showBriefMessage(msg)
-            voice?.state = .ready
+                ? "未识别到语音，请检查麦克风"
+                : (processedText.isEmpty ? "未识别到内容，请重试" : "识别异常，请重试")
+            voice?.notifyUnlessRecording(msg)
+            voice?.transcriptionSettled()
             return
         }
 
         // Restore state so user can start a new recording immediately.
-        voice?.state = .ready
+        voice?.transcriptionSettled()
 
         // Layer 3: LLM polish
         let notes = configManager.localLLMNotes
@@ -326,9 +357,9 @@ final class TranscriptionPipeline {
            let provider = LLMProvider(rawValue: configManager.llmProvider),
            provider != .none {
             let creds = configManager.llmCredentials[provider.rawValue] ?? ProviderCredentials()
-            NSLog("[VoiceService] LLM polish (cloud/%@): input=\"%@\", notes=\"%@\"", provider.rawValue, processedText, notes)
+            NSLog("[VoiceService] LLM polish (cloud/%@): %d chars", provider.rawValue, processedText.count)
             // 把当前场景 + 最近 3 条历史 + 热词 + 自学习词 + 英文术语词典一并喂给 LLM。
-            let polishContext = await buildPolishContext(notes: notes)
+            let polishContext = await buildPolishContext(notes: notes, appContext: appContext)
             polisher = LLMClient(provider: provider, credentials: creds, polishContext: polishContext)
         } else {
             polisher = nil
@@ -343,7 +374,7 @@ final class TranscriptionPipeline {
                 let polished = try await polisher.polish(processedText)
                 let changed = !polished.isEmpty && polished != processedText
                 if changed {
-                    NSLog("[VoiceService] LLM polish: output=\"%@\"", polished)
+                    NSLog("[VoiceService] LLM polish: changed, %d chars", polished.count)
                     processedText = polished
                 } else {
                     NSLog("[VoiceService] LLM polish: no change")
@@ -367,11 +398,11 @@ final class TranscriptionPipeline {
         // Inject text. In typewriter mode the overlay (waveform only) was kept
         // open since key-release; injectFinalText hides it once typing finishes.
         await injectFinalText(processedText, session: session, engineName: engineName)
-        feedbackPlayer.playEndSound()
+        // Not while the next sentence is recording: the mic would pick it up.
+        if voice?.isRecording != true { feedbackPlayer.playEndSound() }
 
         // Record to history (keep raw ASR alongside processed output so the
         // self-learning engine has a real "before" side for diffing).
-        let duration = voice?.recordingStartTime.map { Date().timeIntervalSince($0) } ?? 0
         let record = TranscriptionRecord(text: processedText, duration: duration, rawText: text, model: voice?.loadedModelLabel ?? "")
         Task { await historyStore.insert(record) }
         // Voice input just completed — History tab opens on this segment next.
@@ -453,7 +484,7 @@ final class TranscriptionPipeline {
     /// 给云端 LLM polish 打包当前上下文：场景、最近历史、热词、自学习词、英文术语词典。
     /// 历史只取最近 3 条 polished 文本——HistoryStore.fetchAll 拿到的就是 polished 版本，
     /// prompt 里标注「可能含错」让 LLM 不被过往错字强化。空历史不会留空段。
-    private func buildPolishContext(notes: String) async -> PolishContext {
+    private func buildPolishContext(notes: String, appContext: String?) async -> PolishContext {
         let recent = await historyStore.fetchAll(limit: 3)
             .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -461,7 +492,7 @@ final class TranscriptionPipeline {
         let learned = CorrectionLearningEngine.shared.activeRules.map { $0.to }
         return PolishContext(
             userNotes: notes,
-            appContext: voice?.recordingAppContext,
+            appContext: appContext,
             recentHistory: recent,
             hotwords: configManager.hotwords,
             learnedTerms: learned,
@@ -494,6 +525,12 @@ final class TranscriptionPipeline {
         // (1) Definitive: the output echoes our prompt prefix. No real speaker
         // says "音频中可能出现以下专有名词" out loud — that's our scaffolding text.
         for marker in hotwordPromptMarkers where trimmed.contains(marker) {
+            return true
+        }
+
+        // Same echo with the prefix cut short: "专有名词：Claude、n8n、…" plus a stray
+        // tail, which slips past the ratio check below.
+        if trimmed.hasPrefix("专有名词"), hotwords.filter({ trimmed.contains($0) }).count >= 8 {
             return true
         }
 

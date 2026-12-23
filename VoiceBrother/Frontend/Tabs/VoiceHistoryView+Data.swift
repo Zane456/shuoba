@@ -5,9 +5,8 @@ extension VoiceHistoryView {
     /// correction engine. A failure in the learning engine cannot affect the
     /// history update — they are independent steps.
     ///
-    /// Diff source: `record.rawText` (raw ASR) ↔ user's edit. Diffing the
-    /// already-processed `record.text` would teach rules that chase LLM polish
-    /// artefacts instead of real ASR mistakes. For pre-migration records
+    /// The engine diffs the displayed text ↔ user's edit and uses `rawText` to
+    /// reject polish artefacts. For pre-migration records
     /// (rawText == nil) the edit is still saved and still routed to the engine,
     /// which logs the skip — so the journal has an entry for every attempt.
     func saveEdit(_ record: TranscriptionRecord) {
@@ -26,68 +25,70 @@ extension VoiceHistoryView {
             // Pre-migration records (rawText == nil) still go to the engine —
             // it logs the skip, so the journal has an entry for every attempt.
             let result = CorrectionLearningEngine.shared.learn(
-                originalText: record.rawText ?? "", correctedText: newText
+                displayedText: displayed, rawText: record.rawText ?? "", correctedText: newText
             )
             if !result.message.isEmpty {
-                learnToast = result.message
-                let shown = result.message
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
-                    if learnToast == shown { learnToast = nil }
-                }
+                showToast(result.message, for: 2.6)
             }
             await loadRecords()
             await loadStatistics()
-            await loadKeywords()
         }
     }
 
-    func loadRecords() async {
-        let fetched = await historyStore.fetchAll(limit: Self.pageSize)
+    func delete(_ record: TranscriptionRecord) {
+        records.removeAll { $0.id == record.id }
+        showToast("已删除", for: 5, undoing: record)
+        Task { await historyStore.delete(id: record.id.uuidString) }
+    }
+
+    func undoDelete(_ record: TranscriptionRecord) {
+        learnToast = nil
+        deletedRecord = nil
+        // The change notification this posts reloads the list.
+        Task { await historyStore.insert(record) }
+    }
+
+    private func showToast(_ text: String, for seconds: Double, undoing record: TranscriptionRecord? = nil) {
+        learnToast = text
+        deletedRecord = record
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            guard learnToast == text, deletedRecord?.id == record?.id else { return }
+            learnToast = nil
+            deletedRecord = nil
+        }
+    }
+
+    func loadRecords(fromTop: Bool = false) async {
+        // Keep however many pages are already on screen.
+        let limit = fromTop ? Self.pageSize : max(Self.pageSize, records.count)
+        let query = searchText
+        let fetched = await historyStore.fetchAll(limit: limit, matching: query)
+        guard query == searchText else { return }
         records = fetched
-        hasMore = fetched.count >= Self.pageSize
+        hasMore = fetched.count >= limit
+        didLoad = true
     }
 
     func loadStatistics() async {
         statistics = await historyStore.getStatistics()
     }
 
-    /// Fetches the full corpus and computes high-frequency keywords off the
-    /// main thread — segmentation over all history can be sizable.
-    func loadKeywords() async {
-        let texts = await historyStore.fetchAll().map(\.text)
-        keywords = await Task.detached(priority: .utility) {
-            KeywordAnalyzer.analyze(texts: texts)
-        }.value
-    }
-
     func loadMore() async {
         guard !isLoadingMore else { return }
         isLoadingMore = true
-        let page = await historyStore.fetchAll(limit: Self.pageSize, offset: records.count)
+        defer { isLoadingMore = false }
+        let query = searchText
+        let page = await historyStore.fetchAll(limit: Self.pageSize, offset: records.count, matching: query)
+        guard query == searchText else { return }
         let existingIds = Set(records.map(\.id))
         let newRecords = page.filter { !existingIds.contains($0.id) }
         records.append(contentsOf: newRecords)
         hasMore = page.count >= Self.pageSize
-        isLoadingMore = false
     }
 
     func formatDuration(_ seconds: Double) -> String {
         let s = Int(seconds)
         if s < 60 { return "\(s)秒" }
         return "\(s / 60)分\(s % 60)秒"
-    }
-
-    func formatTotalDuration(_ seconds: Double) -> String {
-        let hours = Int(seconds) / 3600
-        let minutes = (Int(seconds) % 3600) / 60
-        if hours > 0 { return "\(hours)小时\(minutes)分" }
-        return "\(minutes)分钟"
-    }
-
-    func formatNumber(_ number: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = Locale(identifier: "zh_CN")
-        return formatter.string(from: NSNumber(value: number)) ?? String(number)
     }
 }

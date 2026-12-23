@@ -4,41 +4,23 @@ import Foundation
 ///
 /// Processing order:
 /// 1. Remove repeated fillers first (e.g. "那个那个那个")
-/// 2. Remove context-aware fillers ("那个" kept when demonstrative)
-/// 3. Remove simple fillers (single-pass replacement)
+/// 2. Remove context-aware fillers (only in filler position)
+/// 3. Remove hesitation sounds (呃/嗯 anywhere; real-word characters only when isolated)
 /// 4. Clean up punctuation artifacts
 /// 5. Trim whitespace
 enum FillerRemover {
 
     // MARK: - Filler definitions
 
-    /// Simple fillers — always removed.
-    private static let simpleFillers: [String] = [
-        // Hesitation sounds
-        "呃", "额", "嗯", "啊啊", "哎", "嗯嗯", "诶",
-        // Discourse markers (口头禅)
-        "就是说", "怎么说呢", "你知道吧", "我觉得吧",
-        // Common spoken padding
-        "反正", "其实吧",
-    ]
+    /// Pure hesitation sounds — never part of a word, removed anywhere.
+    private static let hesitationSounds = "(?:[呃嗯诶]|哎(?![呀哟]))+"
 
-    /// Fillers that need context check — may be legitimate words.
-    /// "那个": demonstrative pronoun vs filler
-    /// "就是": conjunction ("就是说") vs filler
-    /// "然后": narrative connector vs filler
-    /// "其实": adverb vs filler
-    private static let contextFillers: [String] = [
-        "那个", "就是", "然后", "其实",
-    ]
+    /// 口头禅 that are also real words (也就是说 / 反正). Removed only at a
+    /// clause start, never mid-clause.
+    private static let clauseStartFillers = ["就是说", "怎么说呢", "你知道吧", "我觉得吧", "反正", "其实吧"]
 
-    /// Characters that typically follow "那个" when used as a demonstrative pronoun.
-    /// Measure words (量词) and common nouns.
-    private static let demonstrativeFollowers: Set<Character> = {
-        let chars = "人个位只条件块把张台架辆棵颗朵杯瓶碗盘份" +  // measure words
-                    "事情东西地方时候问题方案项目方向" +           // common nouns
-                    "男女老小大中新旧好坏"                        // adjectives before nouns
-        return Set(chars)
-    }()
+    /// Clause start = start of text or right after punctuation. Captured as $1.
+    private static let clauseStart = "(^|[，,。.！!？?；;：:、])\\s*"
 
     // MARK: - Public API
 
@@ -54,21 +36,22 @@ enum FillerRemover {
         //    of the pipeline operates on sane-length text.
         result = collapseRepetitions(result)
 
-        // 1. Remove repeated context fillers (e.g. "那个那个那个" is always filler)
-        for filler in contextFillers {
-            let repeated = filler + filler
-            while result.contains(repeated) {
-                result = result.replacingOccurrences(of: repeated, with: "")
-            }
+        // 1. Hesitation sounds first, so "那个，呃，那个" exposes its repeats.
+        //    额 is also a real character (额度 金额) — only when isolated.
+        result = replacePattern(result, pattern: Self.hesitationSounds, with: "")
+        result = replacePattern(result, pattern: Self.clauseStart + "额+(?=[，,。.！!？?；;、]|$)", with: "$1")
+        result = cleanPunctuation(result)
+
+        // 2. Stuttered fillers. 然后 is a real connector → keep one copy.
+        for filler in ["那个", "就是", "其实"] {
+            result = replacePattern(result, pattern: "(?:\(filler)){2,}", with: "")
         }
+        result = replacePattern(result, pattern: "然后(?:[，,]?\\s*然后)+", with: "然后")
 
-        // 2. Context-aware removal
+        // 3. Context-aware removal
         result = removeContextFillers(from: result)
-
-        // 3. Simple fillers — always remove (longer phrases first to avoid partial matches)
-        let sorted = simpleFillers.sorted { $0.count > $1.count }
-        for filler in sorted {
-            result = result.replacingOccurrences(of: filler, with: "")
+        for filler in Self.clauseStartFillers {
+            result = replacePattern(result, pattern: Self.clauseStart + filler, with: "$1")
         }
 
         // 4. Clean punctuation artifacts
@@ -95,8 +78,24 @@ enum FillerRemover {
     /// what we want — "ababab" should become "ab" rather than "ababab"→"ababab".
     /// Patterns repeated only twice ("好好", "你好你好。") are intentionally
     /// preserved because they're often legitimate (reduplication, emphasis).
-    private static func collapseRepetitions(_ text: String) -> String {
-        replacePattern(text, pattern: #"(.{1,12}?)\1{2,}"#, with: "$1")
+    ///
+    /// Digits and Latin letters repeat legitimately (10000, www, 二零零零), so a
+    /// unit made only of those needs 16+ copies to count as a loop.
+    static func collapseRepetitions(_ text: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: #"(.{1,12}?)\1{2,}"#) else { return text }
+        var result = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: result.length))
+        for match in matches.reversed() {
+            let unit = result.substring(with: match.range(at: 1))
+            let copies = match.range.length / match.range(at: 1).length
+            if copies < 16, unit.allSatisfy(isAlphanumeric) { continue }
+            result = result.replacingCharacters(in: match.range, with: unit) as NSString
+        }
+        return result as String
+    }
+
+    static func isAlphanumeric(_ c: Character) -> Bool {
+        (c.isASCII && (c.isLetter || c.isNumber)) || c == "." || "零〇一二三四五六七八九".contains(c)
     }
 
     // MARK: - Context-aware removal
@@ -105,17 +104,16 @@ enum FillerRemover {
     private static func removeContextFillers(from text: String) -> String {
         var result = text
 
-        // "那个" — keep only when followed by a demonstrative follower character
-        result = removeNage(from: result)
+        // "那个" — only when it stands alone between punctuation. Followed by any
+        // noun it is a demonstrative ("点那个页面"), and nouns can't be enumerated.
+        result = replacePattern(result, pattern: Self.clauseStart + "那个(?=[，,。.！!；;、])", with: "$1")
 
         // "就是" — remove when at sentence start or after punctuation (filler
         // usage). Capture the leading boundary as $1 so the punctuation is KEPT
         // (the old pattern consumed it, merging "好的。就是这个" → "好的这个").
-        // `(?!说)` keeps the conjunction "就是说" intact.
-        result = replacePattern(result, pattern: "(^|[，,。.！!？?；;])[\\s]*就是(?!说)", with: "$1")
-
-        // "然后" — remove when repeated or at sentence start as filler
-        result = replacePattern(result, pattern: "(?:^|[，,])[\\s]*然后[，,]?[\\s]*然后", with: "")
+        // `(?!说)` keeps the conjunction "就是说" intact. The lookbehind keeps
+        // "不是A，就是B", where 就是 carries the meaning.
+        result = replacePattern(result, pattern: "(?<!不是[^，,。]{0,12}[，,])(?:(?<=[，,。.！!？?；;])|^)\\s*就是(?!说)", with: "")
 
         // "其实" — only remove "其实" at the very start (filler usage)
         result = replacePattern(result, pattern: "^其实[，,]?", with: "")
@@ -136,7 +134,7 @@ enum FillerRemover {
 
         // 单字"嘛" — 句末/句中语气词，作为 filler 删除；但用负向后顾保护固定词
         // "干嘛"（gàn má，"干什么 / 为什么"）。无条件删除会把"你干嘛？"砍成"你干？"。
-        result = replacePattern(result, pattern: "(?<!干)嘛", with: "")
+        result = replacePattern(result, pattern: "(?<![干喇])嘛", with: "")
 
         return result
     }
@@ -206,38 +204,7 @@ enum FillerRemover {
         // 2. "啊"后贴着标点："xxx啊，" → "xxx，"，含句末"啊。/啊？/啊！"
         result = replacePattern(result, pattern: "啊([，,。.！!？?；;])", with: "$1")
         // 3. 字符串开头的"啊"（可能后接逗号或空白）："啊，xxx" → "xxx"
-        result = replacePattern(result, pattern: "^啊[，,]?[\\s]*", with: "")
-        return result
-    }
-
-    /// Context-aware removal of "那个".
-    /// Keep when used as demonstrative (followed by noun/measure word),
-    /// remove when used as filler (followed by punctuation, end of string, or another filler).
-    private static func removeNage(from text: String) -> String {
-        let target = "那个"
-        var result = ""
-        var index = text.startIndex
-
-        while index < text.endIndex {
-            if text[index...].hasPrefix(target) {
-                let afterIndex = text.index(index, offsetBy: target.count, limitedBy: text.endIndex)
-                if let afterIndex, afterIndex < text.endIndex {
-                    let nextChar = text[afterIndex]
-                    // Keep "那个" if followed by a demonstrative follower
-                    if demonstrativeFollowers.contains(nextChar) {
-                        result += target
-                        index = afterIndex
-                        continue
-                    }
-                }
-                // Otherwise remove (filler usage) — skip past "那个"
-                index = afterIndex ?? text.endIndex
-            } else {
-                result.append(text[index])
-                index = text.index(after: index)
-            }
-        }
-
+        result = replacePattern(result, pattern: "^啊[，,。！!？?]?[\\s]*", with: "")
         return result
     }
 
@@ -253,8 +220,11 @@ enum FillerRemover {
         // Collapse duplicate periods
         result = replacePattern(result, pattern: "[。.]{2,}", with: "。")
 
-        // Remove leading punctuation
-        result = replacePattern(result, pattern: "^[，,。.、]+", with: "")
+        // Remove leading punctuation (but keep the dot of ".env")
+        result = replacePattern(result, pattern: "^(?:[，,。、；;：:！!？?\\s]|\\.(?![0-9A-Za-z]))+", with: "")
+
+        // "：，" → "：" after a filler between them is dropped
+        result = replacePattern(result, pattern: "([：:、])[，,、。]+", with: "$1")
 
         // Remove comma right before period (e.g. "，。" → "。")
         result = replacePattern(result, pattern: "[，,][。.]", with: "。")

@@ -101,13 +101,14 @@ PROMPT_CLOCK_SKEW_SEC = 5       # 注入落库晚于提交的时钟容差
 ANCHOR_THRESHOLD = 0.85         # partial_ratio 相似度下限，低于此认为用户大幅改写
 MIN_SEG_LEN = 4                 # 短于此的注入片段只允许精确匹配（"OK"/"好的" 模糊匹配到处都是）
 PROMPT_LOG_KEEP_DAYS = 35       # > LOOKBACK_DAYS，保证挖掘不在边界饿死
+MIN_ASR_RECORDS = 100           # 少于这么多条转写就不重挖热词
 USER_EDIT_BOOST = 30            # 用户手动编辑添加的 token 在打分中的额外权重
 
 # ─── GLM 复核通道 ────────────────────────────────────────
 # 锚定失败 = 用户大幅改写，机械 diff 定位不到错字。交给 GLM 看语义。
 # GLM 只负责多捞候选，闸门链一视同仁地筛（尤其发音闸，防幻觉）。
 GLM_ENDPOINT = "https://api.z.ai/api/anthropic/v1/messages"
-GLM_MODEL = "glm-5.2"
+GLM_MODEL = "glm-5.4"
 GLM_KEY_FILE = HOME / ".claude/secrets/glm.key"   # launchd 不读 ~/.zshrc，必须从文件读
 GLM_BATCH_SIZE = 12
 GLM_MAX_ITEMS_PER_NIGHT = 60
@@ -907,27 +908,31 @@ def report_snapper_hits():
 
 # ─── UserDefaults 读写 ──────────────────────────────────
 
+def read_app_defaults() -> dict:
+    """读 app 的 UserDefaults。失败直接抛——当成「空」会在写回时抹掉用户全部规则。"""
+    import plistlib
+    result = subprocess.run(['defaults', 'export', APP_DOMAIN, '-'],
+                            capture_output=True, check=True)
+    return plistlib.loads(result.stdout)
+
+
+def _read_json_default(key: str) -> list:
+    data = read_app_defaults().get(key)
+    if isinstance(data, bytes):
+        return json.loads(data.decode('utf-8'))
+    return data or []
+
+
 def read_current_hotwords() -> list:
-    """从 com.voicebrother.app 读当前 hotwords。返回 list of str。"""
-    try:
-        result = subprocess.run(
-            ['defaults', 'export', APP_DOMAIN, '-'],
-            capture_output=True, check=True)
-        import plistlib
-        plist = plistlib.loads(result.stdout)
-        hw_data = plist.get('hotwords')
-        if hw_data is None: return []
-        if isinstance(hw_data, bytes):
-            return json.loads(hw_data.decode('utf-8'))
-        if isinstance(hw_data, str):
-            return json.loads(hw_data)
-        if isinstance(hw_data, list):
-            return hw_data
-    except subprocess.CalledProcessError as e:
-        log(f"WARN: defaults export failed: {e}")
-    except Exception as e:
-        log(f"WARN: parse hotwords failed: {e}")
-    return []
+    return _read_json_default('hotwords')
+
+
+def recording_in_progress() -> bool:
+    """会议录制中或离线重转写中——此时停 app 会截断录音。"""
+    if subprocess.run(['pgrep', '-f', 'VoiceBrother --retranscribe'], capture_output=True).returncode == 0:
+        return True
+    folder = Path(read_app_defaults().get('meetingSavePath') or '/nonexistent')
+    return any(time.time() - f.stat().st_mtime < 60 for f in folder.glob('*.wav'))
 
 
 def is_app_running() -> bool:
@@ -941,8 +946,8 @@ def is_app_running() -> bool:
 
 
 def gracefully_stop_app(timeout: int = 10) -> bool:
-    """SIGTERM 让 Voice Brother 正常退出（触发 willTerminate → save 当前内存中的配置）。
-    必须等它完全退出后才能写 UserDefaults，否则它的 save() 会把旧的 hotwords 覆写回去。"""
+    """SIGTERM 停掉 Voice Brother（不触发 willTerminate）。必须等它完全退出后才能写
+    UserDefaults，否则它之后任何一次 save() 都会把内存里的旧热词覆写回去。"""
     if not is_app_running():
         return False
     log(f"stopping {APP_PROCESS_NAME} (SIGTERM) to release UserDefaults lock")
@@ -959,24 +964,21 @@ def gracefully_stop_app(timeout: int = 10) -> bool:
 def restart_app():
     """启动 Voice Brother"""
     log(f"restarting {APP_PROCESS_NAME}")
-    subprocess.run(['open', APP_BUNDLE_PATH], capture_output=True)
+    # 刚退出就 open 常报 -600（LaunchServices 还没清理完旧进程），必须确认真的起来了，
+    # 否则 app 会从当晚一直关到用户自己发现。
+    for _ in range(10):
+        # -g + --hidden：夜里重启不弹窗口、不抢焦点
+        r = subprocess.run(['open', '-g', APP_BUNDLE_PATH, '--args', '--hidden'],
+                           capture_output=True, text=True)
+        time.sleep(1)
+        if r.returncode == 0 and is_app_running():
+            return
+        log(f"  open failed, retrying: {r.stderr.strip()[:120]}")
+    log("ERROR: app did not come back after restart")
 
 
 def read_current_replacements() -> list:
-    """从 com.voicebrother.app 读当前 replacements 数组。"""
-    try:
-        result = subprocess.run(['defaults', 'export', APP_DOMAIN, '-'],
-                                capture_output=True, check=True)
-        import plistlib
-        plist = plistlib.loads(result.stdout)
-        data = plist.get('replacements')
-        if isinstance(data, bytes):
-            return json.loads(data.decode('utf-8'))
-        if isinstance(data, list):
-            return data
-    except (subprocess.CalledProcessError, Exception):
-        pass
-    return []
+    return _read_json_default('replacements')
 
 
 def known_targets() -> set:
@@ -1080,6 +1082,8 @@ def mine_auto_hotwords(asr_records, assistant_records, user_added, manual_set, b
     out = []
     for tok, c_freq in merged_claude.most_common(2000):
         if not is_proper_noun(tok): continue
+        # Qwen4 / WSL2 / glm-5.4：吸附器会把「Qwen 4个」粘成它。要用就手动加。
+        if re.search(r'[A-Za-z]', tok) and re.search(r'[0-9]', tok): continue
         if tok.lower() in manual_lc: continue
         if tok.lower() in exclude_lc: continue   # 纯拼读缩写永不当热词
         u_added = merged_user_added.get(tok, 0)
@@ -1125,8 +1129,36 @@ def load_manual() -> list:
         try:
             return json.load(f)
         except json.JSONDecodeError:
-            log(f"WARN: manual file corrupted, treating as empty")
-            return []
+            log("FATAL: hotwords_manual.json 不是合法 JSON，本次不动热词")
+            sys.exit(1)
+
+
+def sync_manual_from_app():
+    """把用户在设置页增删的热词同步进手动名单 / 排除名单。
+
+    基准是上次写进 app 的 `final`：多出来的 = 用户加的，少掉的 = 用户删的。
+    不做这步，设置页加的词当晚就被挖词结果覆盖，删的词当晚又回来。"""
+    if not MANUAL_FILE.exists() or not LAST_RUN_FILE.exists():
+        return
+    prev = json.loads(LAST_RUN_FILE.read_text()).get('final', [])
+    current = read_current_hotwords()
+    added = [w for w in current if w not in prev]
+    removed = [w for w in prev if w not in current]
+    if not added and not removed:
+        return
+    if len(removed) > len(prev) / 2:
+        log(f"WARN: app 里少了 {len(removed)}/{len(prev)} 个热词，像是配置重置，不同步")
+        return
+    manual = [w for w in load_manual() if w not in removed]
+    # 新加的排最前：只有前 30 个会传给识别模型
+    manual = [w for w in added if w not in manual] + manual
+    current_lc = {w.lower() for w in current}
+    exclude = json.loads(EXCLUDE_FILE.read_text()) if EXCLUDE_FILE.exists() else []
+    exclude = [w for w in exclude if w.lower() not in {a.lower() for a in added}]
+    exclude += [w for w in removed if w.lower() not in current_lc]
+    MANUAL_FILE.write_text(json.dumps(manual, ensure_ascii=False, indent=2))
+    EXCLUDE_FILE.write_text(json.dumps(exclude, ensure_ascii=False, indent=2))
+    log(f"SYNC 设置页改动: 加 {added}  删 {removed}")
 
 
 def load_exclude() -> set:
@@ -1194,6 +1226,8 @@ def run(dry_run: bool = False, no_restart: bool = False, no_glm: bool = False):
     log("=" * 60)
     log(f"START dry_run={dry_run} no_restart={no_restart} no_glm={no_glm} lookback={LOOKBACK_DAYS}d budget={HOTWORD_BUDGET}")
 
+    if not dry_run:
+        sync_manual_from_app()
     exclude_lc = load_exclude()
     manual = [w for w in load_manual() if w.strip().lower() not in exclude_lc]
     if exclude_lc:
@@ -1211,6 +1245,13 @@ def run(dry_run: bool = False, no_restart: bool = False, no_glm: bool = False):
         asr_records = load_asr_records(LOOKBACK_DAYS)
         jsonl = load_jsonl_records(LOOKBACK_DAYS)
         log(f"loaded {len(asr_records)} ASR records, {len(jsonl['user'])} user msgs, {len(jsonl['assistant'])} assistant msgs")
+
+        # 样本太少时召回率全是 0，挖词退化成「Claude 说得多的词」，每晚乱换。
+        if len(asr_records) < MIN_ASR_RECORDS:
+            log(f"ASR 记录不足 {MIN_ASR_RECORDS} 条，保留现有热词和规则")
+            if not dry_run:
+                prune_prompt_submissions()
+            return
 
         # ── 规则学习：hook 记录的确切提交文本 × 注入记录，锚定对齐 ──
         inject_records = load_inject_records(LOOKBACK_DAYS)
@@ -1243,7 +1284,6 @@ def run(dry_run: bool = False, no_restart: bool = False, no_glm: bool = False):
     else:
         log("no changes since last run")
 
-    save_last_run(manual, auto, final)
     report_hotword_hits(final)
     report_snapper_hits()
     if not dry_run:
@@ -1282,10 +1322,16 @@ def run(dry_run: bool = False, no_restart: bool = False, no_glm: bool = False):
                 print(f"  '{r['from']}' → '{r['to']}'")
         return
 
-    # CRITICAL: stop the app BEFORE writing UserDefaults.
-    # Voice Brother's NSApplicationWillTerminate handler triggers AppConfig.save(),
-    # which dumps the in-memory hotwords back to disk. If we write first and
-    # kill second, the app's terminal save wipes out our update.
+    if final == read_current_hotwords() and not learned_payload and len(final_rules) == len(current_rules):
+        save_last_run(manual, auto, final)
+        log("热词和规则都没变，不写入、不重启")
+        return
+    if recording_in_progress():
+        log("正在录会议或重转写，今晚跳过写入")
+        return
+
+    # CRITICAL: stop the app BEFORE writing UserDefaults — any later AppConfig.save()
+    # would dump its stale in-memory hotwords over our update.
     was_running = is_app_running()
     if was_running:
         gracefully_stop_app()
@@ -1295,6 +1341,8 @@ def run(dry_run: bool = False, no_restart: bool = False, no_glm: bool = False):
         if was_running and not no_restart:
             restart_app()
         sys.exit(1)
+    # 只在真写进 app 之后记录：sync_manual_from_app 以它为基准判断用户增删。
+    save_last_run(manual, auto, final)
     log(f"OK wrote {len(final)} hotwords to {APP_DOMAIN}")
 
     if not write_replacements(final_rules):

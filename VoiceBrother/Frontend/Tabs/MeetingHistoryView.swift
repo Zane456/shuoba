@@ -8,7 +8,7 @@ struct MeetingHistoryView: View {
     let savePath: String
 
     @State var files: [MarkdownFile] = []
-    @State private var searchText = ""
+    @State var searchText = ""
     @State var deleteTarget: MarkdownFile?
     @State var showDeleteConfirm = false
     @State var refreshTimer: Timer?
@@ -20,6 +20,14 @@ struct MeetingHistoryView: View {
         let modifiedDate: Date
         let fileSize: Int64
         let preview: String
+
+        var isSummary: Bool { name.hasSuffix("_摘要") }
+
+        /// File name without the `_2026-09-04_17-00-20_摘要` tail — the row shows both.
+        var title: String {
+            name.replacingOccurrences(of: #"(_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}(-\d{2})?)?(_摘要)?$"#,
+                                      with: "", options: .regularExpression)
+        }
     }
 
     private var filtered: [MarkdownFile] {
@@ -60,46 +68,23 @@ struct MeetingHistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !files.isEmpty {
-                HStack(spacing: 16) {
-                    statItem(icon: "doc.text", label: "文件数", value: "\(files.count)")
-                    statItem(icon: "internaldrive", label: "总大小", value: totalSizeString)
-                }
-                .padding(.horizontal, 32).padding(.bottom, 16)
-            }
+            SearchField(prompt: "搜索录音记录", text: $searchText)
+                .pageColumn()
+                .padding(.top, 24)
+                .padding(.bottom, 12)
 
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13)).foregroundColor(theme.textTertiary)
-                TextField("搜索录音文件...", text: $searchText)
-                    .textFieldStyle(.plain).font(.system(size: 13))
-                    .foregroundColor(theme.textPrimary)
-                if !searchText.isEmpty {
-                    Button { searchText = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12)).foregroundColor(theme.textTertiary)
-                    }.buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(theme.inputBackground)
-            .cornerRadius(10)
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.borderLight, lineWidth: 1))
-            .padding(.horizontal, 32).padding(.bottom, 16)
-
-            if files.isEmpty {
-                emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if filtered.isEmpty {
-                noSearchResults.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        ForEach(groupedFiles, id: \.0) { group, groupFiles in
-                            dateSectionView(group, files: groupFiles)
-                        }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    if filtered.isEmpty {
+                        emptyState.frame(maxWidth: .infinity).padding(.top, 80)
                     }
-                    .padding(.horizontal, 32).padding(.bottom, 32)
+                    ForEach(groupedFiles, id: \.0) { group, groupFiles in
+                        dateSectionView(group, files: groupFiles)
+                    }
                 }
+                .pageColumn()
+                .padding(.bottom, PageMetrics.bottom)
+                .installOverlayScroller()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -125,7 +110,7 @@ struct MeetingHistoryView: View {
                 }
             }
         } message: {
-            if let target = deleteTarget { Text("将删除「\(target.name)」，此操作不可撤销。") }
+            if let target = deleteTarget { Text("将把「\(target.name)」移到废纸篓，对应的录音和录屏文件会保留。") }
         }
     }
 }

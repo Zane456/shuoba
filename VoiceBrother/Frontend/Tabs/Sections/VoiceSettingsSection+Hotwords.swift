@@ -3,91 +3,90 @@ import SwiftUI
 extension VoiceSettingsSection {
     // MARK: - Hotwords
 
-    /// The old copy ("传递给识别模型") is only true on the Qwen path. Apple's engine
-    /// takes no hotword bias at all — `AnalysisContext.contextualStrings` is a
-    /// measured no-op on macOS 26.5.1 — so there the list only feeds
-    /// HotwordSnapper's post-transcription pass. Name whichever is actually in
-    /// effect instead of promising biasing the selected engine can't do.
-    var hotwordScopeHint: String {
-        let usingApple = configManager.asrProviderType == "local"
-            && (ASRModel(rawValue: configManager.model)?.isApple ?? false)
-        return usingApple
-            ? "当前 Apple 档不接受热词——这些词只用于转写完成后的文本纠正。换到 Qwen 档才会真正传给识别模型。"
-            : "传递给识别模型，帮助识别专有名词"
-    }
+    /// Two rows of tags; the rest sits behind 展开全部.
+    private static let collapsedHotwordHeight: CGFloat = 60
 
-    var hotwordsView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "热词")
+    var hotwordsGroup: some View {
+        SettingsGroup(title: "专有名词") {
+            LinkButton(showHotwordField ? "完成" : "添加") { showHotwordField.toggle() }
+        } content: {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("添加人名和术语，提高识别准确率")
+                    .font(.vbCaption)
+                    .foregroundColor(theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
-            Text(hotwordScopeHint)
-                .font(.system(size: 12))
-                .foregroundColor(theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+                if showHotwordField {
+                    HStack(spacing: 8) {
+                        TextField("输入词语，按回车添加", text: $newHotword)
+                            .fieldStyle()
+                            .onSubmit(addHotword)
+                        LinkButton("添加", action: addHotword)
+                            .disabled(newHotword.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
 
-            FlowLayout(spacing: 8) {
-                ForEach(configManager.hotwords, id: \.self) { word in
-                    hotwordTag(word)
+                let collapsible = hotwordsHeight > Self.collapsedHotwordHeight + 1
+                let collapsed = collapsible && !hotwordsExpanded
+                FlowLayout(spacing: 8) {
+                    ForEach(configManager.hotwords, id: \.self) { word in
+                        HotwordTag(word: word) { removeHotword(word) }
+                    }
+                }
+                .background(GeometryReader { geo in
+                    Color.clear
+                        .onAppear { hotwordsHeight = geo.size.height }
+                        .onChange(of: geo.size.height) { _, h in hotwordsHeight = h }
+                })
+                .frame(height: collapsed ? Self.collapsedHotwordHeight : nil, alignment: .top)
+                // The hover cross pokes out of a tag by a few points.
+                .padding(5)
+                .clipped()
+                .padding(-5)
+                // Clipping hides the overflow but would still let it take clicks.
+                .allowsHitTesting(!collapsed)
+
+                if collapsible {
+                    LinkButton(hotwordsExpanded ? "收起" : "展开全部 \(configManager.hotwords.count) 个") {
+                        hotwordsExpanded.toggle()
+                    }
                 }
             }
             .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassCard()
-
-            HStack(spacing: 8) {
-                TextField("输入新热词，按 Enter 添加", text: $newHotword)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(theme.inputBackground)
-                    .cornerRadius(8)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(theme.borderLight, lineWidth: 1)
-                    )
-                    .onSubmit {
-                        addHotword()
-                    }
-
-                Button {
-                    addHotword()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(.white)
-                        .frame(width: 32, height: 32)
-                        .background(theme.accentSecondary)
-                        .cornerRadius(8)
-                }
-                .buttonStyle(.plain)
-                .disabled(newHotword.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
         }
     }
+}
 
-    private func hotwordTag(_ word: String) -> some View {
-        HStack(spacing: 6) {
-            Text(word)
-                .font(.system(size: 13))
-                .foregroundColor(theme.textPrimary)
+/// Word pill; the remove cross only shows on hover.
+private struct HotwordTag: View {
+    @EnvironmentObject private var theme: ThemeManager
+    @State private var isHovering = false
+    let word: String
+    let onRemove: () -> Void
 
-            Button {
-                removeHotword(word)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundColor(theme.textSecondary)
+    var body: some View {
+        Text(word)
+            .font(.vbCaption)
+            .foregroundColor(theme.textPrimary)
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(theme.tagBackground))
+            .overlay(alignment: .topTrailing) {
+                if isHovering {
+                    Button(action: onRemove) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(theme.windowBackground, theme.textSecondary)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .offset(x: 4, y: -4)
+                    .accessibilityLabel("删除\(word)")
+                }
             }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(theme.surfaceBackground)
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(theme.border, lineWidth: 1)
-        )
-        .cornerRadius(8)
+            .onHover { isHovering = $0 }
+            .contextMenu { Button("删除", role: .destructive, action: onRemove) }
     }
 }

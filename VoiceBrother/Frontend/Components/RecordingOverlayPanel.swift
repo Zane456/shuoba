@@ -24,6 +24,9 @@ class StreamingTextState: ObservableObject {
     /// In this mode the content view drops the waveform — an error has nothing
     /// to do with audio level — and centers the text.
     @Published var isBriefMessage: Bool = false
+    /// False while the panel is faded out. The panel stays in the window list, so
+    /// without this the 30 fps waveform keeps rendering invisibly.
+    @Published var isVisible: Bool = false
 
     // Audio-driven waveform state
     @Published var audioLevel: CGFloat = 0
@@ -75,7 +78,7 @@ struct RecordingOverlayContentView: View {
                 // message ("没识别到内容") has nothing to do with audio level.
                 Text(streamingState.text)
                     .font(.system(size: streamingState.fontSize, weight: .medium))
-                    .foregroundColor(theme.textPrimary)
+                    .foregroundColor(theme.sky.ink)
                     .lineLimit(nil)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -92,7 +95,7 @@ struct RecordingOverlayContentView: View {
                     if streamingState.isEnabled && !streamingState.text.isEmpty {
                         Text(streamingState.text)
                             .font(.system(size: streamingState.fontSize, weight: .medium))
-                            .foregroundColor(theme.textPrimary)
+                            .foregroundColor(theme.sky.ink)
                             .lineLimit(nil)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
@@ -105,7 +108,7 @@ struct RecordingOverlayContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .background(theme.surfaceBackground)
+        .background(LinearGradient(colors: Array(theme.sky.sky.prefix(2)), startPoint: .top, endPoint: .bottom))
     }
 }
 
@@ -174,7 +177,7 @@ final class RecordingOverlayPanel: NSPanel, OverlayPresenting {
     }
 
     /// Pull current theme colors into the AppKit backdrop layer. The SwiftUI
-    /// view inside paints `theme.surfaceBackground` over the entire content
+    /// view inside paints `the sky` over the entire content
     /// area, so the backdrop's only visible job is the 1px hairline border.
     private func applyThemeColors() {
         guard let backdrop = contentView else { return }
@@ -274,6 +277,7 @@ final class RecordingOverlayPanel: NSPanel, OverlayPresenting {
     func show(mode: OverlayMode = .voice, preparing: Bool = false) {
         showToken &+= 1
 
+        streamingState.isVisible = true
         // Recording overlay shows only the waveform — no live transcript.
         streamingState.isEnabled = false
         streamingState.mode = mode
@@ -325,7 +329,7 @@ final class RecordingOverlayPanel: NSPanel, OverlayPresenting {
         }
         let wasEnabled = streamingState.isEnabled
         if !wasEnabled {
-            let screenWidth = NSScreen.main?.frame.width ?? 1440
+            let screenWidth = targetScreen?.frame.width ?? 1440
             streamingState.maxTextWidth = screenWidth / 2 - horizontalOverhead
             streamingState.fontSize = 14
             streamingState.isEnabled = true
@@ -345,12 +349,12 @@ final class RecordingOverlayPanel: NSPanel, OverlayPresenting {
     /// silence) so the user always gets visible feedback instead of the overlay
     /// disappearing without explanation.
     ///
-    /// Same message within 10s is suppressed (just hides the existing overlay) —
+    /// Same message within 3s is suppressed (just hides the existing overlay) —
     /// prevents error spam when the user keeps pressing through a sticky failure.
     func showBriefMessage(_ message: String, fontSize: CGFloat = 14, duration: TimeInterval = 2.5) {
-        // Dedup: same message within 10s → just hide any existing overlay silently.
+        // Dedup: same message within 3s → just hide any existing overlay silently.
         if message == lastBriefMessage,
-           Date().timeIntervalSince(lastBriefMessageAt) < 10 {
+           Date().timeIntervalSince(lastBriefMessageAt) < 3 {
             hide()
             return
         }
@@ -360,9 +364,10 @@ final class RecordingOverlayPanel: NSPanel, OverlayPresenting {
         showToken &+= 1
         let myToken = showToken
 
-        let screenWidth = NSScreen.main?.frame.width ?? 1440
+        let screenWidth = targetScreen?.frame.width ?? 1440
         let maxTextWidth = screenWidth / 2 - briefHorizontalPadding
 
+        streamingState.isVisible = true
         streamingState.isBriefMessage = true
         streamingState.isEnabled = true
         streamingState.fontSize = fontSize
@@ -400,6 +405,7 @@ final class RecordingOverlayPanel: NSPanel, OverlayPresenting {
         }, completionHandler: { [weak self] in
             guard let self, self.showToken == myToken else { return }
             self.streamingState.reset()
+            self.streamingState.isVisible = false
             self.streamingState.isEnabled = false
             self.setContentSize(NSSize(width: self.compactSize, height: self.compactSize))
         })
@@ -419,7 +425,7 @@ final class RecordingOverlayPanel: NSPanel, OverlayPresenting {
 
     private func resizePanelToFitContent() {
         guard streamingState.isEnabled, !streamingState.text.isEmpty else { return }
-        guard let screen = NSScreen.main else { return }
+        guard let screen = targetScreen else { return }
 
         let maxPanelWidth = screen.frame.width / 2
         let fontSize = streamingState.fontSize
@@ -487,6 +493,11 @@ final class RecordingOverlayPanel: NSPanel, OverlayPresenting {
         let x = screenFrame.origin.x + (screenFrame.width - currentWidth) / 2.0
         let y = screenTop - currentHeight - topPadding
         setFrameOrigin(NSPoint(x: x, y: y))
+    }
+
+    /// The screen the bubble is on, or is about to appear on.
+    private var targetScreen: NSScreen? {
+        (alphaValue > 0.01 ? screen : nil) ?? screenForActiveContext() ?? NSScreen.main
     }
 
     private func screenForActiveContext() -> NSScreen? {

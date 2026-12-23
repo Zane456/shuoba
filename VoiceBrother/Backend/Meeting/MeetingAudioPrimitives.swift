@@ -32,6 +32,14 @@ final class ThreadSafeFlag: @unchecked Sendable {
         get { lock.withLock { _value } }
         set { lock.withLock { _value = newValue } }
     }
+
+    /// Set the flag; true only for the first caller.
+    func setIfClear() -> Bool {
+        lock.withLock {
+            defer { _value = true }
+            return !_value
+        }
+    }
 }
 
 // MARK: - AudioChunkBuffer
@@ -42,9 +50,10 @@ final class AudioChunkBuffer: @unchecked Sendable {
     private var _sysChunks: [[Float]] = []
     private let _lock = NSLock()
 
-    /// Max chunks before dropping oldest. At 48kHz/4096-sample buffers ≈ 12 chunks/sec,
-    /// 30 chunks ≈ 2.5 seconds — well above the 0.5s swap interval.
-    private let maxChunks = 30
+    /// Max chunks before dropping oldest. Must outlast any stall of the 0.5s swap
+    /// loop: ScreenCaptureKit delivers 20ms chunks, so the old cap of 30 held only
+    /// 0.6s of system audio. 1500 ≈ 30s of it (~6 MB).
+    private let maxChunks = 1500
 
     var systemChunks: [[Float]] {
         get { _lock.withLock { _sysChunks } }

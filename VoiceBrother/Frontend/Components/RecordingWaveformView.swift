@@ -16,7 +16,7 @@ struct RecordingWaveformView: View {
     private let minFraction: CGFloat = 0.15
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !streamingState.isVisible)) { timeline in
             let t = CGFloat(timeline.date.timeIntervalSinceReferenceDate)
             let isSilent = streamingState.audioLevel < silenceThreshold
             HStack(spacing: barSpacing) {
@@ -40,10 +40,10 @@ struct RecordingWaveformView: View {
                         return max(totalHeight * fraction, 4)
                     }()
 
-                    // Solid theme accent — no gradient. Bar height already
+                    // Solid ink — no gradient. Bar height already
                     // conveys energy; a gradient on top added visual noise.
                     RoundedRectangle(cornerRadius: barWidth / 2)
-                        .fill(theme.waveformColor)
+                        .fill(theme.sky.ink)
                         .frame(width: barWidth, height: barHeight)
                 }
             }

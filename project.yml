@@ -70,15 +70,21 @@ targets:
     info:
       path: VoiceBrother/Info.plist
       properties:
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations: [zh-Hans]
         CFBundleName: Voice Brother
         CFBundleDisplayName: Voice Brother
+        # Shown as 说吧 through zh-Hans.lproj. The file name, bundle id and this value stay:
+        # macOS ties granted permissions to them, and Finder only honours the localized
+        # name while this one matches the file name.
+        LSHasLocalizedDisplayName: true
         CFBundleIdentifier: com.voicebrother.app
         CFBundleVersion: "1.0.0"
         CFBundleShortVersionString: "1.0.0"
         LSMinimumSystemVersion: "14.0"
-        NSMicrophoneUsageDescription: "Voice Brother 需要麦克风权限来录制你的语音并离线识别为文字。"
-        NSScreenCaptureUsageDescription: "Voice Brother 在开启会议纪要时需要屏幕录制权限，用于捕获系统音频（比如视频会议里对方的声音）。"
-        NSSpeechRecognitionUsageDescription: "Voice Brother 在启用 Apple 语音识别时需要此权限，离线处理你的语音。"
-        NSAccessibilityUsageDescription: "Voice Brother 需要辅助功能权限来监听全局键盘快捷键（例如按住右 Option 说话），以及在输入栏光标处直接粘贴识别结果。"
-        NSAppleEventsUsageDescription: "Voice Brother 通过系统事件把识别结果粘贴到当前聚焦的输入栏。"
+        NSMicrophoneUsageDescription: "说吧需要麦克风权限来录制你的语音并离线识别为文字。"
+        NSScreenCaptureUsageDescription: "说吧在录音时需要屏幕录制权限，用于捕获系统音频（比如视频会议里对方的声音）。"
+        NSSpeechRecognitionUsageDescription: "说吧在启用 Apple 语音识别时需要此权限，离线处理你的语音。"
+        NSAccessibilityUsageDescription: "说吧需要辅助功能权限来监听全局键盘快捷键（例如按住右 Option 说话），以及在输入栏光标处直接粘贴识别结果。"
+        NSAppleEventsUsageDescription: "说吧通过系统事件把识别结果粘贴到当前聚焦的输入栏。"
         NSHumanReadableCopyright: "Copyright © 2026 Voice Brother. All rights reserved."

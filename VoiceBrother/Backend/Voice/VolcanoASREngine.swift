@@ -126,7 +126,7 @@ final class VolcanoASREngine: ASREngineProtocol {
         let result = streamingResult
         isStreaming = false
         closeWebSocket()
-        NSLog("[VolcanoASR] Streaming finished: '%@'", result)
+        NSLog("[VolcanoASR] Streaming finished: %d chars", result.count)
         return result
     }
 

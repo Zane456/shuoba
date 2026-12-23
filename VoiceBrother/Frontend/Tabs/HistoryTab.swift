@@ -12,31 +12,26 @@ struct HistoryTab: View {
     @State private var didInitKind = false
 
     private enum Kind: String, CaseIterable {
-        case voice = "语音输入"
-        case meeting = "声音录制"
+        case voice = "听写"
+        case meeting = "录音"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("历史")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(theme.textPrimary)
-
-                Spacer()
-
-                Picker("", selection: $selectedKind) {
+            PageHeader(title: "历史") {
+                Picker("历史类型", selection: $selectedKind) {
                     ForEach(Kind.allCases, id: \.self) { kind in
                         Text(kind.rawValue).tag(kind)
                     }
                 }
+                .labelsHidden()
                 .pickerStyle(.segmented)
-                .tint(theme.accent)
-                .frame(width: 220)
+                .fixedSize()
+                // Solid, or stars show through between the words.
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(theme.sky.sky[0]))
+                // It sits on the sky, which can be dark while the app is light.
+                .environment(\.colorScheme, theme.sky.hasLightInk ? .dark : .light)
             }
-            .padding(.horizontal, 32)
-            .padding(.top, 32)
-            .padding(.bottom, 16)
 
             Group {
                 switch selectedKind {

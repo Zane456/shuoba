@@ -113,7 +113,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
     var recordingStartTime: Date?
 
     /// UUID identifying the current voice session, used as the `session` field
-    /// in `ASRLogger` events so a `tail -f /tmp/vb_asr_events.log` can be
+    /// in `ASRLogger` events so a `tail -f ~/Library/Logs/VoiceBrother/asr_events.log` can be
     /// filtered to one press. Refreshed in `handleKeyPress`; never cleared so
     /// late events (e.g. inject_completed after a quick second press) still
     /// carry the press they belong to.
@@ -232,6 +232,9 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
                 // Both switches may have flipped off mid-ping — don't resurrect
                 // a stale state on the UI.
                 if anyLLMEnabled { llmWarmupState = .ready }
+            } catch LLMError.truncated {
+                // The 16-token ping hit its cap — the connection works.
+                if anyLLMEnabled { llmWarmupState = .ready }
             } catch {
                 if anyLLMEnabled {
                     llmWarmupState = .failed(Self.shortWarmupError(error))
@@ -242,15 +245,23 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
 
     private static func shortWarmupError(_ error: Error) -> String {
         let raw = (error as? LLMError)?.errorDescription ?? error.localizedDescription
-        return raw.count > 40 ? String(raw.prefix(40)) + "…" : raw
+        return raw.count > 160 ? String(raw.prefix(160)) + "…" : raw
     }
 
     // MARK: - VoiceServiceProtocol
 
+    /// Bumped by every start() and stop(). A startup task re-checks it after each
+    /// await, so a slow model load can't install an engine the user has since
+    /// switched away from.
+    private var startGeneration = 0
+
     func start() {
         guard state.isIdle else { return }
+        startGeneration &+= 1
+        let gen = startGeneration
 
         Task { @MainActor in
+            guard gen == startGeneration else { return }
             do {
                 // 1. Check permissions
                 guard AXIsProcessTrusted() else {
@@ -277,18 +288,21 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
                 }
 
             } catch {
+                guard gen == startGeneration else { return }
                 state = .error("启动失败: \(error.localizedDescription)")
             }
         }
     }
 
     private func startAppleASR() async throws {
+        let gen = startGeneration
         // Request speech recognition authorization
         let authStatus = await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { status in
                 continuation.resume(returning: status)
             }
         }
+        guard gen == startGeneration else { return }
         guard authStatus == .authorized else {
             state = .error("需要语音识别权限")
             return
@@ -320,6 +334,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
     }
 
     private func startQwenASR(model: ASRModel) async throws {
+        let gen = startGeneration
         let hfId = model.huggingFaceId
 
         // If a previous transcribe is still in flight (e.g. MLX wedged on the
@@ -340,6 +355,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
             modelId: hfId,
             progressHandler: { [weak self] progress, status in
                 Task { @MainActor in
+                    guard self?.startGeneration == gen else { return }
                     self?.handleDownloadProgress(progress: progress, status: status)
                 }
             }
@@ -347,7 +363,11 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         let elapsed = Date().timeIntervalSince(t0)
         debugLog(String(format: "startQwenASR fromPretrained returned in %.2fs", elapsed))
 
-        guard !Task.isCancelled else { return }
+        guard gen == startGeneration else {
+            debugLog("startQwenASR: \(hfId) finished loading after being superseded — discarding")
+            qwenModel.unload()
+            return
+        }
 
         self.asrEngine = QwenASREngine(model: qwenModel)
         loadedModelLabel = model.fullName
@@ -439,6 +459,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
     }
 
     func stop() {
+        startGeneration &+= 1
         // Cancel safety timer
         safetyTimer?.invalidate()
         safetyTimer = nil
@@ -469,6 +490,8 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         state = .stopped
         downloadProgress = nil
         isRecording = false
+        // Or the pending tail would finalize into a service that is already off.
+        isCapturingTail = false
     }
 
     // MARK: - Keyboard Listener Setup
@@ -608,8 +631,28 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         (asrEngine as? VolcanoASREngine)?.isStreaming == true
     }
 
+    /// Called by the pipeline when recognition of a recording is over, whatever the
+    /// outcome. Leaves newer states alone: the next sentence may be recording
+    /// already, or the service may have been stopped meanwhile.
+    func transcriptionSettled() {
+        if state == .transcribing { state = .ready }
+    }
+
+    /// Failure notes about the previous sentence must not cover the overlay of the
+    /// one being recorded now.
+    func notifyUnlessRecording(_ message: String) {
+        if !isRecording { overlay.showBriefMessage(message) }
+    }
+
     private func handleKeyPress() {
-        guard state == .ready, !isRecording, !isStartingEngine else {
+        // People talk in bursts: 44% of real dictations start within a second of the
+        // previous one. So a press during recognition starts recording right away and
+        // results are typed in order (see `finalizeRecordingAfterTail`). The cloud
+        // streaming engine holds one session at a time and still has to wait.
+        if isCapturingTail { finalizeRecordingAfterTail() }
+        let canOverlap = state == .transcribing && !(asrEngine is VolcanoASREngine)
+        guard state == .ready || canOverlap, !isRecording, !isStartingEngine else {
+            if case .error = state { overlay.showBriefMessage("听写出错，请打开主窗口查看") }
             debugLog("handleKeyPress REJECTED: state=\(state.displayText), isRecording=\(isRecording), isStartingEngine=\(isStartingEngine)")
             ASRLogger.shared.event(.keyPress, sessionID: currentSessionID,
                                    props: ["rejected": true, "state": state.displayText])
@@ -641,7 +684,15 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
                 // Start the audio engine FIRST. On Bluetooth the SCO link can
                 // take 0.5–1.5s to come up, so every millisecond before this
                 // call is leading speech we don't lose.
-                try await audioController.startAudioEngine()
+                // When memory is tight, coreaudiod cannot lock its buffers and the start
+                // fails with 'what' (2003329396); a fresh engine a moment later works.
+                for wait: UInt64 in [120, 250, 400, 0] {
+                    do { try await audioController.startAudioEngine(); break } catch {
+                        guard wait > 0, currentSessionID == session, isRecording else { throw error }
+                        debugWarn("Audio engine start failed, retrying in \(wait)ms: \(error)")
+                        try await Task.sleep(nanoseconds: wait * 1_000_000)
+                    }
+                }
 
                 // The user may have released the key, hit ESC, or started a
                 // meeting during the cold-start await. If this session is no
@@ -675,7 +726,9 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
                 safetyTimer?.invalidate()
                 safetyTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: false) { [weak self] _ in
                     Task { @MainActor in
-                        self?.handleKeyRelease()
+                        guard let self, self.isRecording else { return }
+                        self.handleKeyRelease()
+                        self.overlay.showBriefMessage("单次最长 2 分钟，已自动结束")
                     }
                 }
 
@@ -727,7 +780,9 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
                 audioController.tapFireCount = 0
                 safetyTimer?.invalidate()
                 safetyTimer = nil
-                state = .ready
+                // A previous sentence may still be in recognition.
+                if state != .transcribing { state = .ready }
+                overlay.showBriefMessage("无法打开麦克风，请检查输入设备")
             }
         }
     }
@@ -738,6 +793,17 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
     /// can't forget to invalidate a timer or leave a stale flag. Uses the
     /// immediate stop path: when something went wrong we don't want to keep
     /// holding the mic open for a "warm" follow-up.
+    /// The mic went away mid-sentence and did not come back. Keep what was said.
+    func microphoneLost() {
+        guard isRecording, !isCapturingTail else { return }
+        guard audioController.hasReceivedRealAudio else {
+            abortRecordingWithMessage("麦克风已断开，请重试")
+            return
+        }
+        handleKeyRelease()
+        overlay.showBriefMessage("麦克风已断开，仅识别断开前的内容")
+    }
+
     private func abortRecordingWithMessage(_ message: String) {
         ASRLogger.shared.event(.interruptMicOccupied, sessionID: currentSessionID,
                                props: ["msg": message])
@@ -842,8 +908,15 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
                 await self.transcriptionPipeline.processAndInject(text: text, chunks: chunks)
             }
         } else {
+            let session = currentSessionID
+            let appContext = recordingAppContext
+            let previous = pendingASRTask
             pendingASRTask = Task { @MainActor in
-                await transcriptionPipeline.transcribeAndInject(chunks: chunks)
+                // One at a time, so sentences come out in the order they were spoken.
+                await previous?.value
+                if state == .ready { state = .transcribing }
+                await transcriptionPipeline.transcribeAndInject(
+                    chunks: chunks, session: session, appContext: appContext)
             }
         }
     }
@@ -884,8 +957,10 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         let loc = CGEventTapLocation.cghidEventTap
 
         // Get current mouse position (NSEvent uses bottom-left origin, CGEvent uses top-left)
+        // CGEvent's origin is the primary display's top-left. `NSScreen.main` is the
+        // focused display, which puts the click in the wrong place with two screens.
         let mousePos = NSEvent.mouseLocation
-        let screenHeight = NSScreen.main?.frame.height ?? 0
+        let screenHeight = NSScreen.screens.first?.frame.height ?? 0
         let cgPoint = CGPoint(x: mousePos.x, y: screenHeight - mousePos.y)
 
         if let mouseDown = CGEvent(
@@ -971,8 +1046,9 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         let currentModel = ASRModel(rawValue: configManager.model) ?? .large
         let approxTotal: Int64
         switch currentModel {
-        case .small: approxTotal = 400_000_000
-        case .large: approxTotal = 2_500_000_000
+        case .small: approxTotal = 680_000_000
+        case .large: approxTotal = 2_200_000_000
+        case .terms: approxTotal = 2_500_000_000
         case .apple: return  // Apple has no download step
         }
         let downloaded = Int64(progress * Double(approxTotal))

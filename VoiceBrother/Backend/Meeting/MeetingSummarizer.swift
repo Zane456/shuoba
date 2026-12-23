@@ -15,12 +15,11 @@ final class MeetingSummarizer {
     /// roughly the same size as its input, so each chunk must stay small
     /// enough that the cleaned result still fits in the `llmMaxTokens`
     /// output budget.
-    private static let cleanChunkSize = 5_000
-    /// Safety cap on the text fed to the title/summary call. Meetings rarely
-    /// produce this much cleaned text; beyond it the tail is dropped to keep
-    /// the request within sane bounds.
+    private static let cleanChunkSize = 2_500
+    /// Max text per summary call. Longer meetings are summarised part by part,
+    /// then the partial summaries are merged.
     private static let summaryInputCap = 50_000
-    private static let llmTimeout: TimeInterval = 120
+    private static let llmTimeout: TimeInterval = 300
     private static let llmMaxTokens = 8192
 
     init(configManager: ConfigManager) {
@@ -43,8 +42,16 @@ final class MeetingSummarizer {
         // Step 1 — clean & restore the raw transcription.
         let cleaned = try await cleanTranscript(body: body, client: client)
 
-        // Step 2 — generate a title and a summary from the cleaned text.
-        let (title, summary) = try await titleAndSummary(cleanedText: cleaned, client: client)
+        // Step 2 — generate a title and a summary from the cleaned text. A
+        // failure here must not throw away the cleaned text.
+        let title: String
+        let summary: String
+        do {
+            (title, summary) = try await titleAndSummary(cleanedText: cleaned, client: client)
+        } catch {
+            title = Self.fallbackTitle()
+            summary = "> ⚠️ 摘要生成失败：\(error.localizedDescription)。下方全文整理不受影响。"
+        }
 
         // Assemble and write the summary document.
         let transcriptURL = URL(fileURLWithPath: transcriptPath)
@@ -86,7 +93,7 @@ final class MeetingSummarizer {
         for (index, chunk) in chunks.enumerated() {
             let rawChunk = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
             do {
-                let result = try await client.call(systemPrompt: Self.cleanSystemPrompt, userMessage: chunk)
+                let result = try await callWithRetry(client, Self.cleanSystemPrompt, chunk)
                 let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.isEmpty {
                     cleanedParts.append(rawChunk)
@@ -111,6 +118,16 @@ final class MeetingSummarizer {
         return joined
     }
 
+    /// One retry covers the timeouts and thinking-only responses seen in practice.
+    private func callWithRetry(_ client: LLMClient, _ systemPrompt: String, _ text: String) async throws -> String {
+        do {
+            return try await client.call(systemPrompt: systemPrompt, userMessage: text)
+        } catch {
+            NSLog("%@", "[MeetingSummarizer] LLM call failed, retrying once: \(error.localizedDescription)")
+            return try await client.call(systemPrompt: systemPrompt, userMessage: text)
+        }
+    }
+
     // MARK: - Step 2: Title & Summary
 
     /// Requests the title and the summary as two independent calls. A single
@@ -120,11 +137,17 @@ final class MeetingSummarizer {
     private func titleAndSummary(cleanedText: String, client: LLMClient) async throws -> (title: String, summary: String) {
         var input = cleanedText
         if input.count > Self.summaryInputCap {
-            input = String(input.prefix(Self.summaryInputCap)) + "\n\n（后续内容略）"
+            let parts = splitIntoChunks(input, maxSize: Self.summaryInputCap)
+            var partials: [String] = []
+            for (index, part) in parts.enumerated() {
+                let partial = try await callWithRetry(client, Self.summarySystemPrompt, part)
+                partials.append("【第 \(index + 1)/\(parts.count) 部分摘要】\n\(partial)")
+            }
+            input = partials.joined(separator: "\n\n")
         }
 
-        let titleResponse = try await client.call(systemPrompt: Self.titleSystemPrompt, userMessage: input)
-        let summaryResponse = try await client.call(systemPrompt: Self.summarySystemPrompt, userMessage: input)
+        let summaryResponse = try await callWithRetry(client, Self.summarySystemPrompt, input)
+        let titleResponse = (try? await callWithRetry(client, Self.titleSystemPrompt, input)) ?? ""
 
         let summary = summaryResponse.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !summary.isEmpty else {

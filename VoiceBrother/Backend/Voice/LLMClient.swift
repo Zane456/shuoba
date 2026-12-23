@@ -100,6 +100,8 @@ final class LLMClient: TextPolisher {
               let content = message["content"] as? String else {
             throw LLMError.parseError
         }
+        // Cut off at the token limit: the tail is missing, so it's not a success.
+        if firstChoice["finish_reason"] as? String == "length" { throw LLMError.truncated }
 
         return content
     }
@@ -147,8 +149,9 @@ final class LLMClient: TextPolisher {
         // typed `thinking` / `tool_use` *before* the `text` block (extended
         // thinking is on by default for some models, e.g. glm-5.1). Pick the
         // first block that actually carries text instead of assuming index 0.
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let content = json["content"] as? [[String: Any]],
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if json?["stop_reason"] as? String == "max_tokens" { throw LLMError.truncated }
+        guard let content = json?["content"] as? [[String: Any]],
               let text = content.compactMap({ $0["text"] as? String }).first else {
             throw LLMError.parseError
         }
@@ -164,6 +167,14 @@ enum LLMError: LocalizedError {
     case invalidResponse
     case apiError(statusCode: Int, message: String)
     case parseError
+    case truncated
+
+    /// Providers wrap the reason as {"error":{"message":"…"}} — show only that.
+    private static func readable(_ body: String) -> String {
+        guard let json = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] else { return body }
+        let error = json["error"] as? [String: Any]
+        return (error?["message"] ?? json["message"]) as? String ?? body
+    }
 
     var errorDescription: String? {
         switch self {
@@ -172,9 +183,11 @@ enum LLMError: LocalizedError {
         case .invalidResponse:
             return "LLM API 响应格式错误"
         case .apiError(let code, let message):
-            return "LLM API 错误 (\(code)): \(message)"
+            return "LLM API 错误 (\(code)): \(Self.readable(message))"
         case .parseError:
             return "无法解析 LLM 响应"
+        case .truncated:
+            return "LLM 输出超长被截断"
         }
     }
 }

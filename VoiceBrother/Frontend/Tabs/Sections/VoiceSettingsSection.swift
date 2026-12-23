@@ -24,85 +24,40 @@ struct VoiceSettingsSection: View {
 
     // Vocabulary state
     @State var newHotword = ""
+    @State var showHotwordField = false
+    @State var hotwordsExpanded = false
+    @State var hotwordsHeight: CGFloat = 0
+    @State var rulesExpanded = false
+    @State var lastTouchedRuleId: UUID? = nil
     @State var showNewRuleEditor = false
     @State var newRuleFrom = ""
     @State var newRuleTo = ""
     @State var editingRuleId: UUID? = nil
     @State var editFrom = ""
     @State var editTo = ""
-    @State var hasUnsavedChanges = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // 输入行为 toggles (语气词过滤/空格重定位/剪贴板保护) all live in
-            // the 通用 tab now — gathered in one place.
-
-            // Trigger Key
-            triggerKeyCard
-
-            SectionHeader(title: "语音输入模型设置")
-
-            // ASR Model Card
-            asrModelCard
-
-            // LLM Model Card
-            llmModelCard
-
-            // AI Polish Prompt
-            llmNotesView
-
-            // Hotwords
-            hotwordsView
-
-            // Replacement Rules
-            replacementRulesView
+        VStack(alignment: .leading, spacing: 24) {
+            triggerKeyGroup
+            hotwordsGroup
+            replacementRulesGroup
+            MoreSettings(page: "voice") {
+                asrModelGroup
+                polishGroup
+            }
         }
         .alert("切换到云端语音识别？", isPresented: $showASRCloudConfirm) {
-            Button("取消", role: .cancel) {
-                configManager.asrProviderType = "local"
-            }
+            Button("取消", role: .cancel) {}
             Button("我已了解，使用云端") {
-                if asrModelLoaded { voiceService.stop() }
+                configManager.asrProviderType = "cloud"
+                if !voiceService.state.isIdle { voiceService.stop() }
             }
         } message: {
             Text("音频将通过网络发送至所选云端服务商，受其隐私政策约束。请勿用于敏感对话录入。")
         }
     }
 
-    // MARK: - Provenance Badge
-
-    func provenanceBadge(isCloud: Bool) -> some View {
-        CodexBadge(text: isCloud ? "云端" : "本地",
-                   variant: isCloud ? .cloud : .local)
-    }
-
     // MARK: - Helpers
-
-    func modelInfoTag(icon: String, text: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 10))
-            Text(text)
-                .font(.system(size: 12))
-        }
-        .foregroundColor(theme.textSecondary)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(theme.tagBackground.opacity(0.8))
-        .cornerRadius(6)
-    }
-
-    func configRow<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 8) {
-            Text(label)
-                .font(.system(size: 13))
-                .foregroundColor(theme.textSecondary)
-                .frame(width: 66, alignment: .trailing)
-
-            content()
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
 
     func credentialBinding(
         credentials: Binding<[String: ProviderCredentials]>,
@@ -136,14 +91,13 @@ struct VoiceSettingsSection: View {
             newHotword = ""
             return
         }
-        configManager.hotwords.append(word)
+        // First, not last: only the leading words reach the recognition model.
+        configManager.hotwords.insert(word, at: 0)
         newHotword = ""
-        markChanged()
     }
 
     func removeHotword(_ word: String) {
         configManager.hotwords.removeAll { $0 == word }
-        markChanged()
     }
 
     func addRule() {
@@ -151,20 +105,28 @@ struct VoiceSettingsSection: View {
         let to = newRuleTo.trimmingCharacters(in: .whitespaces)
         guard !from.isEmpty && !to.isEmpty else { return }
 
-        let rule = ReplacementRule(from: from, to: to)
-        configManager.replacements.append(rule)
+        insertRule(ReplacementRule(from: from, to: to))
 
         withAnimation {
             showNewRuleEditor = false
             newRuleFrom = ""
             newRuleTo = ""
         }
-        markChanged()
+    }
+
+    /// Rules run top to bottom, so a short one ("cloud") placed before a longer one
+    /// ("cloud code") rewrites the text first and the longer rule never matches.
+    /// Goes in front of any such rule; replaces an existing rule for the same words.
+    private func insertRule(_ rule: ReplacementRule) {
+        var rules = configManager.replacements.filter { $0.id != rule.id && $0.from != rule.from }
+        let index = rules.firstIndex { rule.from.range(of: $0.from, options: .caseInsensitive) != nil }
+        rules.insert(rule, at: index ?? rules.endIndex)
+        configManager.replacements = rules
+        lastTouchedRuleId = rule.id
     }
 
     func removeRule(_ rule: ReplacementRule) {
         configManager.replacements.removeAll { $0.id == rule.id }
-        markChanged()
     }
 
     func saveEdit(_ rule: ReplacementRule) {
@@ -172,17 +134,12 @@ struct VoiceSettingsSection: View {
         let to = editTo.trimmingCharacters(in: .whitespaces)
         guard !from.isEmpty && !to.isEmpty else { return }
 
-        if let index = configManager.replacements.firstIndex(where: { $0.id == rule.id }) {
-            configManager.replacements[index] = ReplacementRule(id: rule.id, from: from, to: to)
+        if configManager.replacements.contains(where: { $0.id == rule.id }) {
+            insertRule(ReplacementRule(id: rule.id, from: from, to: to))
         }
 
         withAnimation {
             editingRuleId = nil
         }
-        markChanged()
-    }
-
-    private func markChanged() {
-        hasUnsavedChanges = true
     }
 }

@@ -28,13 +28,13 @@ enum ServiceState: Equatable {
 
     var displayText: String {
         switch self {
-        case .stopped: return "已停止"
-        case .downloading: return "下载中..."
-        case .loading: return "加载模型到内存中..."
-        case .ready: return "运行中"
-        case .recording: return "录音中..."
-        case .transcribing: return "识别中..."
-        case .error(let msg): return "错误: \(msg)"
+        case .stopped: return "听写已关闭"
+        case .downloading: return "正在下载模型"
+        case .loading: return "正在加载模型"
+        case .ready: return "已就绪"
+        case .recording: return "正在录音"
+        case .transcribing: return "正在识别"
+        case .error(let msg): return "出错，\(msg)"
         }
     }
 }
@@ -51,14 +51,22 @@ enum MeetingState: Equatable {
     case summarizing
     case error(String)
 
+    /// Anything between start and "done": settings read at start are locked.
+    var isBusy: Bool {
+        switch self {
+        case .idle, .error: return false
+        default: return true
+        }
+    }
+
     var displayText: String {
         switch self {
         case .idle: return "空闲"
-        case .preparing: return "加载识别模型..."
-        case .recording: return "录制中"
-        case .finishing: return "处理剩余音频..."
-        case .summarizing: return "生成录音摘要..."
-        case .error(let msg): return "错误: \(msg)"
+        case .preparing: return "正在加载模型"
+        case .recording: return "正在录音"
+        case .finishing: return "正在保存录音"
+        case .summarizing: return "正在生成摘要"
+        case .error(let msg): return "录音出错，\(msg)"
         }
     }
 }
@@ -129,6 +137,9 @@ struct PermissionStatus: Equatable {
         accessibility && microphone && screenRecording
     }
 
+    /// Voice input itself doesn't need screen recording — only meetings do.
+    var voiceReady: Bool { accessibility && microphone }
+
     static let notDetermined = PermissionStatus(accessibility: false, microphone: false, screenRecording: false)
 }
 
@@ -158,8 +169,8 @@ enum TriggerKey: String, CaseIterable, Identifiable {
         case .alt_l: return "左 Option ⌥"
         case .ctrl: return "Control ⌃"
         case .shift: return "Shift ⇧"
-        case .mouse_btn3: return "🖱 鼠标后退侧键"
-        case .mouse_btn4: return "🖱 鼠标前进侧键"
+        case .mouse_btn3: return "鼠标后退侧键"
+        case .mouse_btn4: return "鼠标前进侧键"
         }
     }
 
@@ -206,15 +217,19 @@ enum TriggerKey: String, CaseIterable, Identifiable {
 enum ASRModel: String, CaseIterable, Identifiable {
     case small = "Qwen/Qwen3-ASR-0.6B"
     case large = "Qwen/Qwen3-ASR-1.7B"
+    /// 1.7B fine-tuned for Chinese mixed with English terms. Voice input only:
+    /// it collapses into loops on Japanese, so meetings never offer it.
+    case terms = "MoYoYoTech/Qwen3-ASR-1.7B-TermFT"
     case apple = "apple_speech"
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .small: return "0.6B 极速模式"
-        case .large: return "1.7B 精确模式"
-        case .apple: return "Apple 语音识别"
+        case .small: return "快速"
+        case .large: return "多语言"
+        case .terms: return "中英混合"
+        case .apple: return "系统自带"
         }
     }
 
@@ -222,15 +237,27 @@ enum ASRModel: String, CaseIterable, Identifiable {
         switch self {
         case .small: return "aufklarer/Qwen3-ASR-0.6B-MLX-4bit"
         case .large: return "aufklarer/Qwen3-ASR-1.7B-MLX-4bit"
+        case .terms: return "MoYoYoTech/Qwen3-ASR-1.7B-TermFT-MLX-8bit"
         case .apple: return ""
         }
     }
 
     var estimatedSize: String {
         switch self {
-        case .small: return "~400MB"
-        case .large: return "~2.1GB"
+        case .small: return "680 MB"
+        case .large: return "2.1 GB"
+        case .terms: return "2.5 GB"
         case .apple: return "系统内置"
+        }
+    }
+
+    /// One-line description shown under the name in the model lists.
+    var summary: String {
+        switch self {
+        case .small: return "速度最快，内存占用最低"
+        case .large: return "适用于中文、英文、日文"
+        case .terms: return "适合中文夹杂英文术语，不支持日语"
+        case .apple: return "无需下载，专有名词识别较弱"
         }
     }
 
@@ -238,15 +265,8 @@ enum ASRModel: String, CaseIterable, Identifiable {
         switch self {
         case .small: return "Qwen3-ASR-0.6B"
         case .large: return "Qwen3-ASR-1.7B"
+        case .terms: return "Qwen3-ASR-1.7B-TermFT"
         case .apple: return "Apple Speech"
-        }
-    }
-
-    var quantization: String {
-        switch self {
-        case .small: return "MLX 4bit"
-        case .large: return "MLX 8bit"
-        case .apple: return "Neural Engine"
         }
     }
 

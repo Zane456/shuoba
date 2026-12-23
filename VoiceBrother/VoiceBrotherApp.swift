@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 @main
@@ -80,51 +81,39 @@ struct VoiceBrotherApp: App {
         // close and dropped from `NSApp.windows`, so the menu-bar "显示主窗口"
         // had no window left to bring forward and silently no-op'd. A `Window`
         // scene lets `openWindow(id:)` recreate-or-focus the one instance.
-        Window("Voice Brother", id: Self.mainWindowID) {
+        Window("说吧", id: Self.mainWindowID) {
             MainWindow()
                 .environmentObject(configManager)
                 .environmentObject(permissionManager)
                 .environmentObject(voiceService)
                 .environmentObject(meetingService)
                 .environmentObject(themeManager)
-                .modifier(MainWindowOpenerCapture())
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 672, height: 800)
-        .commands {
-            CommandGroup(replacing: .appInfo) {
-                Button("关于 Voice Brother") {
-                    NSApp.orderFrontStandardAboutPanel()
-                }
-            }
-            // Standard ⌘, preferences entry — recreate-or-focus the main
-            // window through the same opener the menu bar uses, so it works
-            // even after the window was closed.
-            CommandGroup(after: .appSettings) {
-                Button("偏好设置…") {
-                    MainWindowOpener.shared.showMain()
-                }
-                .keyboardShortcut(",", modifiers: .command)
-            }
-        }
+        .defaultSize(width: 880, height: 760)
+        .commands { MainCommands() }
     }
 }
 
 /// Bridges AppKit call-sites (menu bar, Dock reopen, ⌘,) to SwiftUI's
 /// `openWindow` action so the single main `Window` can be recreated or
 /// focused from outside the SwiftUI view tree. `open` is captured the first
-/// time the window appears (see `MainWindowOpenerCapture`) and stays valid
+/// time menus are built (see `MainCommands`) and stays valid
 /// for the app's lifetime — including after the window has been closed.
 @MainActor
-final class MainWindowOpener {
+final class MainWindowOpener: ObservableObject {
     static let shared = MainWindowOpener()
     private init() {}
 
-    /// Set by `MainWindowOpenerCapture`; calls `openWindow(id: "main")`.
+    /// Set by `MainCommands`; calls `openWindow(id: "main")`.
     var open: (() -> Void)?
 
+    /// Page the main window should turn to; it clears this once there.
+    @Published var requestedPage: AppTab?
+
     /// Activate the app and recreate-or-focus the main window.
-    func showMain() {
+    func showMain(page: AppTab? = nil) {
+        if let page { requestedPage = page }
         NSApp.activate(ignoringOtherApps: true)
         if let open {
             open()
@@ -137,16 +126,26 @@ final class MainWindowOpener {
     }
 }
 
-/// Captures SwiftUI's `openWindow` action into `WindowAccessor` so AppKit
-/// code can reopen the main window. Re-set on every appearance to keep the
-/// captured action fresh.
-private struct MainWindowOpenerCapture: ViewModifier {
+/// The app's menu commands. Also hands SwiftUI's `openWindow` to
+/// `MainWindowOpener`: menus are built on every launch, whereas a login launch
+/// creates no window to capture it from.
+private struct MainCommands: Commands {
     @Environment(\.openWindow) private var openWindow
-    func body(content: Content) -> some View {
-        content.task {
-            MainWindowOpener.shared.open = {
-                openWindow(id: VoiceBrotherApp.mainWindowID)
+
+    var body: some Commands {
+        let _ = MainWindowOpener.shared.open = { openWindow(id: VoiceBrotherApp.mainWindowID) }
+        CommandGroup(replacing: .appInfo) {
+            Button("关于说吧") {
+                NSApp.orderFrontStandardAboutPanel()
             }
+        }
+        // Standard ⌘, entry — recreate-or-focus the main window through the same
+        // opener the menu bar uses, so it works even after the window was closed.
+        CommandGroup(after: .appSettings) {
+            Button("设置…") {
+                MainWindowOpener.shared.showMain(page: .general)
+            }
+            .keyboardShortcut(",", modifiers: .command)
         }
     }
 }
@@ -162,6 +161,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// any moment. The assertion keeps it resident; any exit then runs through
     /// `applicationWillTerminate` (clean-exit breadcrumb) instead of a silent kill.
     private var residentActivityToken: NSObjectProtocol?
+    private var dockIcon: DockIconController?
+    private weak var voiceService: VoiceService?
+    private weak var meetingService: MeetingService?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Opt out of the idle reclamation path described above.
@@ -170,17 +172,49 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             options: [.background, .suddenTerminationDisabled, .automaticTerminationDisabled],
             reason: "常驻菜单栏，需随时响应全局按键说话与 CGEventTap")
 
-        // Force-load the bundle's AppIcon at launch. Without this, both
-        // `NSApp.applicationIconImage` (used in the sidebar avatar, About
-        // hero, and onboarding) and the Dock badge can serve a Launch
-        // Services-cached version of the previous icon — even after the
-        // .icns inside the bundle has been replaced. Reading the .icns
-        // straight from `Bundle.main` and re-asserting it here forces the
-        // running NSApp instance to use the freshest art.
-        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-           let img = NSImage(contentsOf: url) {
-            NSApp.applicationIconImage = img
+        dockIcon = DockIconController()
+
+        // Here rather than in the main window's onAppear: macOS opens a login item
+        // without creating the window, and the record key would stay dead.
+        // Permissions granted later are picked up by the window's onChange.
+        if AXIsProcessTrusted(), AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+            MainActor.assumeIsolated { voiceService?.start() }
         }
+    }
+
+    /// A login item, or `--hidden` from the nightly hotword job, should not put a
+    /// window on screen. A login launch gets no window from the system; for
+    /// `--hidden` SwiftUI still makes one, which is closed right away.
+    private static var launchedHidden: Bool = {
+        if CommandLine.arguments.contains("--hidden") { return true }
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }()
+
+    static func closeMainWindowIfLaunchedHidden() {
+        guard launchedHidden else { return }
+        launchedHidden = false
+        for window in NSApp.windows where window.canBecomeMain { window.alphaValue = 0 }
+        DispatchQueue.main.async {
+            for window in NSApp.windows where window.canBecomeMain {
+                window.close()
+                window.alphaValue = 1
+            }
+        }
+    }
+
+    /// ⌘Q while recording would cut the recording off without a word.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let meetingService, meetingService.state.isBusy else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "正在录音，退出将中断"
+        alert.informativeText = "已录下的内容会保留，但不会生成摘要。"
+        alert.icon = NSApp.applicationIconImage
+        alert.addButton(withTitle: "继续录音")
+        alert.addButton(withTitle: "退出")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -208,6 +242,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         meetingService: MeetingService,
                         configManager: ConfigManager) {
         guard menuBarController == nil else { return }
+        self.voiceService = voiceService
+        self.meetingService = meetingService
         menuBarController = MenuBarController(
             voiceService: voiceService,
             meetingService: meetingService,

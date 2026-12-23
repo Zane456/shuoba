@@ -34,7 +34,7 @@ extension MeetingHistoryView {
         return prefixes.contains { name.hasPrefix($0) }
     }
 
-    /// Delete meeting markdown + audio files older than the user-configured
+    /// Move to Trash meeting markdown + audio files older than the user-configured
     /// retention window (通用 设置 → 历史记录 → 会议记录缓存). Only files this
     /// app created are eligible — see `isAppMeetingFile`.
     func pruneOldFiles() {
@@ -52,7 +52,7 @@ extension MeetingHistoryView {
             let modDate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
                 .contentModificationDate ?? Date()
             if modDate < cutoff {
-                try? fm.removeItem(at: url)
+                try? fm.trashItem(at: url, resultingItemURL: nil)
             }
         }
     }
@@ -82,23 +82,32 @@ extension MeetingHistoryView {
     private func loadPreview(url: URL) -> String {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
               let content = String(data: data, encoding: .utf8) else { return "" }
-        let lines = content.components(separatedBy: .newlines)
-        let previewLines = lines
-            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.hasPrefix("#") && !$0.hasPrefix("---") }
-            .prefix(3)
-        return previewLines.joined(separator: "\n")
+        return Self.preview(of: content)
+    }
+
+    /// First lines of actual content: headings and the file's own metadata block
+    /// say nothing about what was discussed. Markdown marks and `[17:00:21]`
+    /// timestamps are dropped too.
+    static func preview(of content: String) -> String {
+        content.components(separatedBy: .newlines)
+            .lazy
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { line in
+                !line.isEmpty && !line.hasPrefix("#") && !line.hasPrefix("---")
+                    && line.range(of: #"^- (原始记录|生成时间|日期|时间|时长)：?:?"#, options: .regularExpression) == nil
+            }
+            .map { line in
+                line.replacingOccurrences(of: "**", with: "")
+                    .replacingOccurrences(of: #"^([-*>] +)?(\[\d{1,2}:\d{2}(:\d{2})?\] *)?"#, with: "", options: .regularExpression)
+            }
+            .filter { !$0.isEmpty }
+            .prefix(2)
+            .joined(separator: " ")
     }
 
     func deleteFile(_ file: MarkdownFile) {
-        try? FileManager.default.removeItem(at: file.url)
+        try? FileManager.default.trashItem(at: file.url, resultingItemURL: nil)
         files.removeAll { $0.url == file.url }
-    }
-
-    var totalSizeString: String {
-        let total = files.reduce(Int64(0)) { $0 + $1.fileSize }
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: total)
     }
 
     func formatDate(_ date: Date) -> String {
@@ -107,7 +116,7 @@ extension MeetingHistoryView {
         let cal = Calendar.current
         if cal.isDateInToday(date) { formatter.dateFormat = "HH:mm" }
         else if cal.isDateInYesterday(date) { formatter.dateFormat = "昨天 HH:mm" }
-        else { formatter.dateFormat = "MM/dd HH:mm" }
+        else { formatter.dateFormat = "M月d日 HH:mm" }
         return formatter.string(from: date)
     }
 

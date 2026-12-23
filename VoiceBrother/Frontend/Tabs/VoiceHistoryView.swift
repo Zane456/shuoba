@@ -7,11 +7,11 @@ struct VoiceHistoryView: View {
     let historyStore = HistoryStore()
 
     @State var records: [TranscriptionRecord] = []
-    @State var hasMore = true
+    @State var hasMore = false
+    @State var didLoad = false
     @State var isLoadingMore = false
-    @State var copiedId: UUID?
+    @State var searchText = ""
     @State var statistics: HistoryStore.Statistics?
-    @State var keywords: [KeywordAnalyzer.Keyword] = []
     @State var showClearConfirm = false
     @State var pendingClearGroup: DateGroup?
 
@@ -20,6 +20,8 @@ struct VoiceHistoryView: View {
     @State var editingId: UUID?
     @State var editText: String = ""
     @State var learnToast: String?
+    /// Last deleted record, kept while the 撤销 toast is up.
+    @State var deletedRecord: TranscriptionRecord?
 
     static let pageSize = 20
 
@@ -39,7 +41,8 @@ struct VoiceHistoryView: View {
         let cal = Calendar.current
         if cal.isDateInToday(date) { return .today }
         if cal.isDateInYesterday(date) { return .yesterday }
-        if let weekAgo = cal.date(byAdding: .day, value: -7, to: Date()), date > weekAgo { return .thisWeek }
+        // Same boundary as `dateRange`, which decides what 清空本组 deletes.
+        if let start = dateRange(for: .thisWeek)?.start, date >= start { return .thisWeek }
         return .earlier
     }
 
@@ -56,8 +59,9 @@ struct VoiceHistoryView: View {
             guard let start = cal.date(byAdding: .day, value: -1, to: todayStart) else { return nil }
             return (start, todayStart)
         case .thisWeek:
-            guard let start = cal.date(byAdding: .day, value: -7, to: todayStart) else { return nil }
-            return (start, todayStart)
+            guard let start = cal.date(byAdding: .day, value: -7, to: todayStart),
+                  let yesterday = cal.date(byAdding: .day, value: -1, to: todayStart) else { return nil }
+            return (start, yesterday)
         case .earlier:
             guard let end = cal.date(byAdding: .day, value: -7, to: todayStart) else { return nil }
             return (.distantPast, end)
@@ -74,51 +78,54 @@ struct VoiceHistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let stats = statistics, stats.recordCount > 0 {
-                statisticsSection(stats: stats)
-                    .padding(.horizontal, 32)
-                    .padding(.bottom, 16)
-            }
+            SearchField(prompt: statistics.map { "搜索 \($0.recordCount.formatted()) 条记录" } ?? "搜索", text: $searchText)
+                .pageColumn()
+                .padding(.top, 24)
+                .padding(.bottom, 12)
 
-            // Always render the word-cloud card so the box is present from the
-            // first frame — only the words inside fade in once keywords load.
-            WordCloudView(keywords: keywords)
-                .padding(.horizontal, 32)
-                .padding(.bottom, 20)
-
-            if records.isEmpty {
-                emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        ForEach(groupedRecords, id: \.0) { group, groupRecords in
-                            dateSectionView(group, records: groupRecords)
-                        }
-                        if hasMore {
-                            Color.clear.frame(height: 1).onAppear { Task { await loadMore() } }
-                            if isLoadingMore {
-                                ProgressView().controlSize(.small)
-                                    .frame(maxWidth: .infinity).padding(.vertical, 8)
-                            }
+            ScrollView {
+                // Lazy, or the bottom sentinel appears once at layout and never on scroll.
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if didLoad && records.isEmpty {
+                        emptyState
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 80)
+                    }
+                    ForEach(groupedRecords, id: \.0) { group, groupRecords in
+                        dateSectionView(group, records: groupRecords)
+                    }
+                    if hasMore {
+                        Color.clear.frame(height: 1).onAppear { Task { await loadMore() } }
+                            .id(records.count)
+                        if isLoadingMore {
+                            ProgressView().controlSize(.small)
+                                .frame(maxWidth: .infinity).padding(.vertical, 8)
                         }
                     }
-                    .padding(.horizontal, 32)
-                    .padding(.bottom, 32)
                 }
+                .pageColumn()
+                .padding(.bottom, PageMetrics.bottom)
+                .installOverlayScroller()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
-            await loadRecords()
             await loadStatistics()
-            await loadKeywords()
+        }
+        .task(id: searchText) {
+            // Let typing settle before querying.
+            if !searchText.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
+            guard !Task.isCancelled else { return }
+            editingId = nil
+            await loadRecords(fromTop: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: .historyStoreDidChange)) { _ in
+            // Reloading mid-edit could drop the card being edited; saving reloads anyway.
+            guard editingId == nil else { return }
             Task {
                 await loadRecords()
                 await loadStatistics()
-                await loadKeywords()
-            }
+                }
         }
         .alert("确认清空", isPresented: $showClearConfirm) {
             Button("取消", role: .cancel) { pendingClearGroup = nil }
@@ -146,13 +153,14 @@ struct VoiceHistoryView: View {
             if let toast = learnToast {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 11)).foregroundColor(theme.accent)
-                    Text(toast)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(theme.textPrimary)
+                        .font(.system(size: 12)).foregroundColor(theme.accent)
+                    Text(toast).font(.vbCaption).foregroundColor(theme.textPrimary)
+                    if let deletedRecord {
+                        LinkButton("撤销") { undoDelete(deletedRecord) }.padding(.leading, 6)
+                    }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .glassCard(cornerRadius: 10)
+                .glassCard(borderColor: theme.border)
                 .padding(.bottom, 24)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }

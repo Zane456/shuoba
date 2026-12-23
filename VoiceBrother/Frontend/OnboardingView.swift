@@ -4,6 +4,7 @@ struct OnboardingView: View {
     @EnvironmentObject private var configManager: ConfigManager
     @EnvironmentObject private var permissionManager: PermissionManager
     @EnvironmentObject private var theme: ThemeManager
+    @EnvironmentObject private var voiceService: VoiceService
 
     @Binding var isPresented: Bool
     @State private var currentStep = 0
@@ -16,6 +17,8 @@ struct OnboardingView: View {
 
     private let totalSteps = 5
 
+    @State private var contentHeight: CGFloat = 600
+
     /// True once all three system permissions are granted. Drives the "show
     /// step 4 + 5" transition (we don't immediately close the sheet anymore —
     /// onboarding now also walks the user through trigger key + a test).
@@ -25,84 +28,16 @@ struct OnboardingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Header
-            VStack(spacing: 10) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .frame(width: 56, height: 56)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .padding(.top, 32)
-
-                Text("欢迎使用 Voice Brother")
-                    .font(.system(size: 20, weight: .bold))
-
-                Text(allPermissionsGranted ? "再两步就完成,试一下你的语音输入" : "首次使用需要授予以下权限")
-                    .font(.system(size: 13))
-                    .foregroundColor(theme.textSecondary)
+            // Scrolls on small screens so the footer button stays reachable.
+            ScrollView {
+                scrollableContent
+                    .background(GeometryReader { geo in
+                        Color.clear
+                            .onAppear { contentHeight = geo.size.height }
+                            .onChange(of: geo.size.height) { _, height in contentHeight = height }
+                    })
             }
-
-            // Defaults & privacy card
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "lock.shield.fill")
-                        .foregroundColor(theme.accent)
-                    Text("默认全部本地处理")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                Text("语音识别使用本地 Qwen3-ASR 模型(首次启动约需下载 400MB)。转写历史、学习数据都保存在你的 Mac 上,不上传任何服务器。")
-                    .font(.system(size: 11))
-                    .foregroundColor(theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Divider().padding(.vertical, 2)
-
-                HStack(spacing: 8) {
-                    Image(systemName: "sparkles")
-                        .foregroundColor(theme.accent)
-                    Text("AI 云端润色 / 录音摘要(可选)")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                Text("如需更强的文本润色或录音摘要,可在「语音 → AI 大模型」或「声音录制 → 摘要」中填入你自己的 API Key(推荐 OpenRouter,一个 key 通用多家模型)。API Key 保存在系统 Keychain,不会随应用分发。")
-                    .font(.system(size: 11))
-                    .foregroundColor(theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 10).fill(theme.accent.opacity(0.08)))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10).stroke(theme.accent.opacity(0.25), lineWidth: 1)
-            )
-            .padding(.horizontal, 32)
-            .padding(.top, 16)
-
-            // Steps — permission cards (steps 0-2) collapse to compact "✓"
-            // rows once granted, freeing vertical space for steps 3-4.
-            VStack(spacing: 8) {
-                permissionCard(0, pane: .accessibility, title: "辅助功能",
-                               desc: "监听全局按键事件。在系统对话框中勾选 Voice Brother。",
-                               granted: permissionManager.status.accessibility,
-                               action: { permissionManager.openAccessibilitySettings() })
-
-                permissionCard(1, pane: .microphone, title: "麦克风",
-                               desc: "录制语音并进行文字识别。在对话框中选择「好」。",
-                               granted: permissionManager.status.microphone,
-                               action: { permissionManager.openMicrophoneSettings() })
-
-                permissionCard(2, pane: .screenRecording, title: "屏幕录制",
-                               desc: "获取系统音频和输入焦点位置。在对话框中选择「打开系统设置」。",
-                               granted: permissionManager.status.screenRecording,
-                               action: { permissionManager.openScreenRecordingSettings() })
-
-                if allPermissionsGranted && !permissionManager.needsRelaunch {
-                    triggerKeyCard()
-                    testRecordingCard()
-                }
-            }
-            .padding(.horizontal, 32)
-            .padding(.top, 24)
-
-            Spacer(minLength: 28)
+            .frame(height: min(contentHeight, maxContentHeight))
 
             // Footer
             HStack(spacing: 6) {
@@ -129,7 +64,7 @@ struct OnboardingView: View {
                     .padding(.vertical, 10)
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(isPrimary ? theme.accent : Color.clear)
+                            .fill(isPrimary ? theme.accentFill : Color.clear)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -138,7 +73,7 @@ struct OnboardingView: View {
                     .foregroundColor(isPrimary ? .white : theme.accent)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressStyle())
             .padding(.horizontal, 32)
             .padding(.bottom, 24)
         }
@@ -146,7 +81,9 @@ struct OnboardingView: View {
         // (steps 4 + 5 only appear once permissions are done, so the initial
         // sheet stays compact).
         .frame(width: 520)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(theme.windowBackground)
+        .foregroundColor(theme.textPrimary)
+        .environment(\.colorScheme, theme.isDark ? .dark : .light)
         .onAppear {
             permissionManager.recheckAll()
             startRefreshTimer()
@@ -171,6 +108,54 @@ struct OnboardingView: View {
             // No auto-close anymore — the user finishes by clicking
             // "开始使用" after seeing trigger key + test cards.
         }
+    }
+
+    private var maxContentHeight: CGFloat {
+        (NSScreen.main?.visibleFrame.height ?? 800) - 140
+    }
+
+    private var scrollableContent: some View {
+        VStack(spacing: 0) {
+            // Header
+            VStack(spacing: 10) {
+                AppIconImage(size: 68)
+                    .padding(.top, 32)
+
+                Text("欢迎使用说吧")
+                    .font(.vbSong(24))
+
+                Text(allPermissionsGranted ? "设置听写按键并测试" : "语音在本机识别，不会上传。请授予以下权限")
+                    .font(.system(size: 13))
+                    .foregroundColor(theme.textSecondary)
+            }
+
+            // Steps — permission cards (steps 0-2) collapse to compact "✓"
+            // rows once granted, freeing vertical space for steps 3-4.
+            VStack(spacing: 8) {
+                permissionCard(0, pane: .accessibility, title: "辅助功能",
+                               desc: "用于监听按键和输入文字",
+                               granted: permissionManager.status.accessibility,
+                               action: { permissionManager.openAccessibilitySettings() })
+
+                permissionCard(1, pane: .microphone, title: "麦克风",
+                               desc: "用于录制语音",
+                               granted: permissionManager.status.microphone,
+                               action: { permissionManager.openMicrophoneSettings() })
+
+                permissionCard(2, pane: .screenRecording, title: "屏幕录制",
+                               desc: "用于录制系统声音",
+                               granted: permissionManager.status.screenRecording,
+                               action: { permissionManager.openScreenRecordingSettings() })
+
+                if allPermissionsGranted && !permissionManager.needsRelaunch {
+                    triggerKeyCard()
+                    testRecordingCard()
+                }
+            }
+            .padding(.horizontal, 32)
+            .padding(.top, 24)
+        }
+        .padding(.bottom, 28)
     }
 
     // MARK: - Permission card
@@ -220,9 +205,9 @@ struct OnboardingView: View {
                             .foregroundColor(.white)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 6)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(theme.accent))
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(theme.accentFill))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressStyle())
                 }
             }
 
@@ -232,7 +217,7 @@ struct OnboardingView: View {
             }
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: .controlBackgroundColor)))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.cardOverlayColor))
         .opacity(granted ? 0.7 : (isCurrent ? 1.0 : 0.5))
     }
 
@@ -251,10 +236,10 @@ struct OnboardingView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("选择录音快捷键")
+                Text("听写按键")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(theme.textPrimary)
-                Text("按住所选键开始录音,松手输入文字。后续可在「语音」设置中随时更改。")
+                Text("可在「听写」页更改")
                     .font(.system(size: 12))
                     .foregroundColor(theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -270,9 +255,10 @@ struct OnboardingView: View {
             .labelsHidden()
             .pickerStyle(.menu)
             .fixedSize()
+            .onChange(of: configManager.triggerKey) { _, _ in voiceService.updateTriggerKey() }
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: .controlBackgroundColor)))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.cardOverlayColor))
         .opacity(isCurrent ? 1.0 : 0.7)
     }
 
@@ -283,7 +269,7 @@ struct OnboardingView: View {
     /// the transcription right here. No special "preview mode" needed.
     private func testRecordingCard() -> some View {
         let isCurrent = currentStep == 4
-        let triggerName = TriggerKey(rawValue: configManager.triggerKey)?.displayName ?? "录音键"
+        let triggerName = TriggerKey(rawValue: configManager.triggerKey)?.displayName ?? "听写键"
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 14) {
                 ZStack {
@@ -296,12 +282,12 @@ struct OnboardingView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(testText.isEmpty ? "试一下" : "看起来工作正常 ✓")
+                    Text(testText.isEmpty ? "测试" : "设置完成")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(theme.textPrimary)
                     (Text("按住 ")
                         + Text(triggerName).font(.system(size: 12, weight: .bold)).foregroundColor(theme.textPrimary)
-                        + Text(" 说一句话,例如「小明,明天去看电影吧」,松手后文字会出现在下方。"))
+                        + Text(" 说话，松开后文字显示在下方"))
                         .font(.system(size: 12))
                         .foregroundColor(theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -320,16 +306,16 @@ struct OnboardingView: View {
                 .padding(.leading, 54)
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: .controlBackgroundColor)))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.cardOverlayColor))
         .opacity(isCurrent ? 1.0 : 0.7)
     }
 
     // MARK: - Footer helpers
 
     private var primaryButtonLabel: String {
-        if permissionManager.needsRelaunch { return "立即重启以启用屏幕录制" }
+        if permissionManager.needsRelaunch { return "重启以生效" }
         if allPermissionsGranted { return "开始使用" }
-        return "跳过,稍后设置"
+        return "稍后设置"
     }
 
     private func stepIndicatorColor(_ step: Int) -> Color {

@@ -1,75 +1,56 @@
 import SwiftUI
 
+/// Sidebar pages, in display order. 首页 is the launch page.
+enum AppTab: String, CaseIterable {
+    case home = "首页"
+    case voice = "听写"
+    case meeting = "录音"
+    case history = "历史"
+    case general = "设置"
+
+    var icon: String {
+        switch self {
+        case .home: return "house"
+        case .voice: return "waveform"
+        case .meeting: return "record.circle"
+        case .history: return "clock"
+        case .general: return "slider.horizontal.3"
+        }
+    }
+}
+
 struct MainWindow: View {
     @EnvironmentObject private var configManager: ConfigManager
     @EnvironmentObject private var permissionManager: PermissionManager
     @EnvironmentObject private var voiceService: VoiceService
+    @EnvironmentObject private var meetingService: MeetingService
     @EnvironmentObject private var theme: ThemeManager
 
-    @State private var selectedTab: AppTab = .about
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var selectedTab: AppTab = .home
     @State private var showOnboarding = false
+    @State private var sentences = 0
+    @Namespace private var sidebarSelection
 
     /// True while the main window chrome (not a text field) holds keyboard
     /// focus — gates arrow-key tab navigation so it never fights text editing.
     @FocusState private var windowFocused: Bool
 
-    /// Tab order: About sits first and is the launch page — it doubles as the
-    /// app's overview/home (version, page guide, data-flow, permissions), so
-    /// new users land on the map before diving into settings.
-    private enum AppTab: String, CaseIterable {
-        case about = "关于"
-        case voice = "语音"
-        case meeting = "声音录制"
-        case history = "历史"
-        case general = "通用"
-
-        var icon: String {
-            switch self {
-            case .general: return "gearshape"
-            case .voice: return "waveform"
-            case .meeting: return "person.2.wave.2"
-            case .history: return "clock.arrow.circlepath"
-            case .about: return "house"
-            }
-        }
-
-        var accessibilityLabel: String {
-            switch self {
-            case .voice: return "语音输入设置"
-            case .meeting: return "声音录制"
-            case .history: return "历史记录"
-            case .general: return "通用设置"
-            case .about: return "关于"
-            }
-        }
-    }
+    private static let sidebarWidth: CGFloat = 184
 
     var body: some View {
         GeometryReader { geometry in
-            ZStack(alignment: .leading) {
+            let skyHeight = SkyView.height(inWindow: geometry.size.height)
+            ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) {
-                    // Screen Recording just got granted — macOS needs a relaunch
-                    // before the process can actually start capturing, so show an
-                    // explicit banner with a one-click restart.
-                    if permissionManager.needsRelaunch {
-                        relaunchBanner
-                            .padding(.leading, 56)
-                            .padding(.top, 8)
-                            .padding(.horizontal, 12)
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
+                    SkyView(isRecording: isListening, sentences: sentences, height: skyHeight,
+                            lift: selectedTab == .home ? 0 : 1,
+                            stripMaxX: Self.columnRight(inWindow: geometry.size.width) - 174)
+                    theme.sky.nearRidge  // the sidebar's ground, down to the bottom
+                }
+                pageSheet(skyHeight: skyHeight)
 
-                    // Persistent banner: any missing permission renders this above
-                    // every tab so the user can never get stuck on a non-General
-                    // page wondering why nothing works.
-                    if !permissionManager.status.allGranted {
-                        permissionBanner
-                            .padding(.leading, 56)
-                            .padding(.top, 8)
-                            .padding(.horizontal, 12)
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-
+                VStack(spacing: 0) {
                     Group {
                         switch selectedTab {
                         case .general:
@@ -80,56 +61,51 @@ struct MainWindow: View {
                             MeetingTab()
                         case .history:
                             HistoryTab()
-                        case .about:
-                            AboutTab(onNavigate: navigate(toRaw:))
+                        case .home:
+                            HomeTab(skyHeight: skyHeight, onNavigate: select)
                         }
                     }
-                    // Silky page swap: `.id` gives each tab its own identity so
-                    // SwiftUI runs a transition on switch. The incoming page
-                    // fades in while gently settling up 6pt; the outgoing one
-                    // just fades — short (0.22s) so it never feels sluggish.
+                    // `.id` gives each tab its own identity so SwiftUI runs a
+                    // transition on switch. The old page is gone before the new
+                    // one shows, or their texts overlap.
                     .transition(.asymmetric(
-                        insertion: .opacity.combined(with: .offset(y: 6)),
-                        removal: .opacity
+                        insertion: .opacity.combined(with: .offset(y: 10))
+                            .animation(.easeOut(duration: 0.24).delay(0.1)),
+                        removal: .opacity.animation(.easeOut(duration: 0.09))
                     ))
                     .id(selectedTab)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.leading, 56)
-                    // The content surface is its own rounded "card" tucked
-                    // next to the sidebar — left edge rounded, right edge
-                    // straight (it inherits rounding from the window's outer
-                    // corner). Without this, the inner sidebar/content seam
-                    // is a hard 90° edge that fights the soft outer corners.
-                    .background(
-                        UnevenRoundedRectangle(
-                            topLeadingRadius: 16,
-                            bottomLeadingRadius: 16,
-                            bottomTrailingRadius: 0,
-                            topTrailingRadius: 0,
-                            style: .continuous
-                        )
-                        .fill(theme.contentBackground)
-                        .padding(.leading, 56)
-                    )
+                    .padding(.leading, Self.sidebarWidth)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 sidebar
-                    .frame(width: 56, height: geometry.size.height)
-                    // The sidebar uses the macOS `.sidebar` vibrancy material;
-                    // a 20% white wash lightens it without losing the blur.
-                    .background(
-                        VisualEffectView(material: .sidebar, blendingMode: .behindWindow)
-                            .overlay(Color.white.opacity(0.2))
-                    )
-                    .overlay(alignment: .trailing) {
-                        // Codex sidebar: flat full-height panel + 1pt vertical
-                        // hairline divider on the inside edge. No rounded corners,
-                        // no shadow — sidebar is structure, not a floating card.
-                        Rectangle()
-                            .fill(theme.border)
-                            .frame(width: 1)
+                    .frame(width: Self.sidebarWidth, height: geometry.size.height)
+            }
+            // The page rises over the sky (or sinks back) while the selection slides along.
+            // Here, not withAnimation: that also animates the window's own size, and
+            // resizing at that moment sends AppKit into a layout loop that crashes.
+            .animation(reduceMotion ? nil : .spring(duration: 0.38, bounce: 0.12), value: selectedTab)
+            .overlay(alignment: .bottomTrailing) {
+                VStack(spacing: 8) {
+                    // Screen Recording just got granted — macOS needs a relaunch
+                    // before the process can actually start capturing, so show an
+                    // explicit banner with a one-click restart.
+                    if permissionManager.needsRelaunch {
+                        relaunchBanner
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
+
+                    // Persistent banner: any missing permission floats at the bottom of
+                    // every tab so the user can never get stuck on a non-General
+                    // page wondering why nothing works.
+                    if !permissionManager.status.allGranted {
+                        permissionBanner
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .frame(width: max(geometry.size.width - Self.sidebarWidth - 40, 0))
+                .padding(20)
             }
             .animation(.easeInOut(duration: 0.25), value: permissionManager.status.allGranted)
         }
@@ -140,15 +116,13 @@ struct MainWindow: View {
         // ships ~10pt; bumping to 16pt + continuous curve reads as the
         // "rounded panel" the design references call out.
         .modifier(WindowCornerRadius(radius: 16))
-        // Each theme picks its own typeface design (serif for paper themes,
-        // monospaced for the technical theme, rounded for Material). Setting
-        // it at the root lets every Font.system(...) call inherit automatically.
-        .fontDesign(theme.fontDesign)
         // Force every native control (segmented picker, menus, fields) onto the
         // app's blue — without this they inherit the macOS system accent, which
         // renders purple/pink/etc. on users who changed it.
         .tint(theme.accent)
-        .frame(minWidth: 560, minHeight: 600)
+        // Native controls otherwise follow the system even where the app does not.
+        .environment(\.colorScheme, theme.isDark ? .dark : .light)
+        .frame(minWidth: 720, minHeight: 600)
         // Arrow-key sidebar navigation. The window chrome is focusable (ring
         // hidden) so up/down can walk the tabs; the guard makes sure a focused
         // text field keeps its own arrow-key cursor movement.
@@ -168,26 +142,29 @@ struct MainWindow: View {
             // After the user dismisses once (skip or complete), we switch to
             // the in-window permission banner instead of re-popping the sheet
             // on every status change.
-            if !configManager.onboardingDone {
-                showOnboarding = true
-            } else if permissionManager.status.allGranted {
-                voiceService.start()
-            }
+            if !configManager.onboardingDone { showOnboarding = true }
             windowFocused = true
+            AppDelegate.closeMainWindowIfLaunchedHidden()
         }
         .onChange(of: permissionManager.status) { _, newStatus in
-            if newStatus.allGranted {
-                if voiceService.state == .stopped {
-                    voiceService.start()
-                }
+            if newStatus.voiceReady, voiceService.state.isIdle {
+                voiceService.start()
             }
             // Do NOT re-open onboarding here — once the user has dismissed it,
             // the permission banner is the path back to the system settings.
         }
+        .onReceive(MainWindowOpener.shared.$requestedPage) { page in
+            guard let page else { return }
+            select(page)
+            DispatchQueue.main.async { MainWindowOpener.shared.requestedPage = nil }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .historyStoreDidChange)) { _ in
+            if voiceService.state == .ready || voiceService.state == .transcribing { sentences += 1 }
+        }
         .onChange(of: showOnboarding) { _, isShowing in
             if !isShowing {
                 windowFocused = true
-                if voiceService.state == .stopped {
+                if voiceService.state.isIdle {
                     voiceService.start()
                 }
             }
@@ -232,7 +209,7 @@ struct MainWindow: View {
             Image(systemName: "arrow.clockwise.circle.fill")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(theme.accent)
-            Text("屏幕录制权限已授予，需要重启 Voice Brother 才能生效")
+            Text("屏幕录制权限已授予，需要重启说吧才能生效")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(theme.textPrimary)
             Spacer()
@@ -256,84 +233,125 @@ struct MainWindow: View {
         if !permissionManager.status.accessibility { missing.append("辅助功能") }
         if !permissionManager.status.microphone { missing.append("麦克风") }
         if !permissionManager.status.screenRecording { missing.append("屏幕录制") }
-        return "缺少权限：\(missing.joined(separator: " · ")) — 语音功能不可用"
+        let impact = permissionManager.status.voiceReady ? "录音无法包含系统声音" : "听写不可用"
+        return "缺少权限：\(missing.joined(separator: " · ")) — \(impact)"
+    }
+
+    /// Right edge of the content column.
+    private static func columnRight(inWindow width: CGFloat) -> CGFloat {
+        let page = width - sidebarWidth
+        return sidebarWidth + min(page - PageMetrics.horizontal, (page + PageMetrics.columnWidth) / 2)
     }
 
     // MARK: - Sidebar
 
-    private var sidebar: some View {
-        VStack(alignment: .center, spacing: 0) {
-            Spacer()
-                .frame(height: 52) // clear traffic light buttons
-
-            // Vector mark (no white tile / no rounded square frame) so the
-            // brand glyph reads in line with the SF Symbol nav items below
-            // instead of looking like a transplanted Dock icon.
-            AppLogoView(size: 26)
-                .padding(.bottom, 24)
-
-            VStack(spacing: 8) {
-                ForEach(AppTab.allCases, id: \.self) { tab in
-                    navItem(for: tab)
-                }
+    /// The page surface. On 首页 it stays below the horizon; elsewhere it slides up and
+    /// leaves a strip of sky for the title. The sidebar always sits on the sky.
+    private func pageSheet(skyHeight: CGFloat) -> some View {
+        let isHome = selectedTab == .home
+        return UnevenRoundedRectangle(topLeadingRadius: isHome ? 0 : 18, style: .continuous)
+            .fill(theme.windowBackground)
+            .overlay(alignment: .top) {
+                // In dark mode the hill fades into the page; a straight edge between two
+                // dark blues looks like a mistake.
+                LinearGradient(colors: [theme.sky.nearRidge, theme.windowBackground], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 56)
+                    .opacity(isHome && theme.isDark ? 1 : 0)
             }
+            .padding(.leading, isHome ? 0 : Self.sidebarWidth)
+            .padding(.top, isHome ? skyHeight : PageMetrics.header)
+    }
 
+    private var isListening: Bool {
+        voiceService.state == .recording || meetingService.state == .recording
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 10) {
+                // Line mark in the sky's own ink: no tile, so it belongs to the picture.
+                Image("AppLogoMark")
+                    .renderingMode(.template)
+                    .resizable()
+                    .frame(width: 28, height: 28)
+                    .frame(width: 20) // the icon column below
+                    .accessibilityHidden(true)
+                Text("说吧")
+                    .font(.vbSong(20, bold: true))
+                    .lineLimit(1)
+            }
+            .foregroundColor(theme.sky.ink)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 16)
+            ForEach(AppTab.allCases, id: \.self) { navItem(for: $0) }
             Spacer()
+            // Only when it is not simply ready: 首页 already says that.
+            if let serviceStatus { HStack(spacing: 8) {
+                Circle().fill(serviceStatus.color).frame(width: 7, height: 7)
+                Text(serviceStatus.text)
+                    .font(.vbCaption)
+                    .foregroundColor(selectedTab == .home ? theme.textSecondary : theme.sky.ridgeInk)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.top, 46) // clear the traffic lights
+        .padding(.horizontal, 12)
+        .padding(.bottom, 18)
+    }
+
+    private var serviceStatus: (text: String, color: Color)? {
+        if meetingService.state == .recording { return ("正在录音", theme.statusFail) }
+        switch voiceService.state {
+        case .ready, .recording, .transcribing: return nil
+        case .loading, .downloading, .stopped: return (voiceService.state.displayText, theme.textTertiary)
+        case .error: return ("听写出错", theme.statusFail)
         }
     }
 
     private func navItem(for tab: AppTab) -> some View {
         let isSelected = selectedTab == tab
 
-        return Button {
-            // Codex motion language: ease-out, no spring bounce. 0.22s drives
-            // both the sidebar chip and the page-swap transition — long enough
-            // to read as silky, short enough to never feel sluggish.
-            withAnimation(.easeOut(duration: 0.22)) {
-                selectedTab = tab
+        return Button { select(tab) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: tab.icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 20)
+                Text(tab.rawValue)
+                    .font(.vbSong(15, bold: true))
+                Spacer(minLength: 0)
             }
-        } label: {
-            Image(systemName: tab.icon)
-                .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
-                .frame(width: 40, height: 40)
-                .foregroundColor(isSelected ? theme.accent : theme.sidebarText)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isSelected ? theme.sidebarSelectedBg : Color.clear)
-                )
-                // Hit target spans the full 56pt sidebar width and a taller
-                // 44pt row — the visible 40pt chip is unchanged, but the
-                // transparent margin around it is now clickable so taps no
-                // longer miss.
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .contentShape(Rectangle())
+            .foregroundColor(theme.sky.ink.opacity(isSelected ? 1 : 0.86))
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(
+                ZStack {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous)
+                            .fill(theme.skyHighlight)
+                            .matchedGeometryEffect(id: "selection", in: sidebarSelection)
+                    }
+                }
+            )
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle())
         .focusable(false)
-        .accessibilityLabel(tab.accessibilityLabel)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .help(tab.accessibilityLabel)
     }
 
-    /// Jump straight to a tab by its raw value — used by the 关于 page's
-    /// sidebar legend so each usage row doubles as a shortcut to that page.
-    private func navigate(toRaw raw: String) {
-        guard let tab = AppTab(rawValue: raw) else { return }
-        withAnimation(.easeOut(duration: 0.22)) {
-            selectedTab = tab
-        }
+    private func select(_ tab: AppTab) {
+        selectedTab = tab // animated in `body`
     }
 
-    /// Up/down arrow keys walk the sidebar. Clamped at both ends (no wrap) so
-    /// the selection can't silently jump from 关于 back to 语音.
+    /// Up/down arrow keys walk the sidebar. Clamped at both ends (no wrap).
     private func cycleTab(by delta: Int) {
         let tabs = AppTab.allCases
         guard let idx = tabs.firstIndex(of: selectedTab) else { return }
         let next = min(max(idx + delta, 0), tabs.count - 1)
         guard next != idx else { return }
-        withAnimation(.easeOut(duration: 0.22)) {
-            selectedTab = tabs[next]
-        }
+        select(tabs[next])
     }
 }

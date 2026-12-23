@@ -3,7 +3,9 @@ import Foundation
 /// Shared debug logger with severity levels, size rotation, app-lifecycle
 /// breadcrumbs, and best-effort crash capture.
 ///
-/// Writes to `/tmp/vb_selflearn_debug.log` (1 MB cap, keeps one `.1` archive).
+/// Writes to `~/Library/Logs/VoiceBrother/debug.log` (1 MB cap, keeps one `.1`
+/// archive). Not /tmp: macOS purges it after a few days idle, and it is readable
+/// by every user on the machine while these lines contain dictated text.
 /// Parallel to the structured `ASRLogger`; both keep writing.
 ///
 /// Why these breadcrumbs exist: without them the app never records its own
@@ -11,10 +13,17 @@ import Foundation
 /// OOM-kill / crash by reading the log. The lifecycle dirty-flag + crash
 /// handler close that gap — every abnormal exit now leaves a trail.
 enum DebugLog {
-    private static let path = "/tmp/vb_selflearn_debug.log"
+    /// Owner-only log folder, shared with `ASRLogger`.
+    static let directory: String = {
+        let dir = NSHomeDirectory() + "/Library/Logs/VoiceBrother"
+        try? FileManager.default.createDirectory(
+            atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return dir
+    }()
+    private static let path = directory + "/debug.log"
     /// Dirty-flag: created on launch, deleted on clean exit. If it still exists
     /// at the next launch, the previous session did NOT exit cleanly.
-    private static let markerPath = "/tmp/vb_running.marker"
+    private static let markerPath = directory + "/running.marker"
     private static let maxSize: UInt64 = 1_024_000 // 1 MB
 
     enum Level: String { case info = "INFO", warn = "WARN", error = "ERROR" }

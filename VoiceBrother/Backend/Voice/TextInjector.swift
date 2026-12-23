@@ -76,7 +76,10 @@ enum TextInjector {
         }
 
         keyDown.flags = .maskCommand
-        keyUp.flags = .maskCommand
+        // No ⌘ on the release. With it the system keeps believing ⌘ is held until the
+        // next real key press: mouse clicks turn into ⌘-clicks, and a mouse-button
+        // trigger is ignored or cancelled by our own "modifier held" guard.
+        keyUp.flags = []
 
         keyDown.post(tap: .cghidEventTap)
         keyUp.post(tap: .cghidEventTap)
@@ -134,6 +137,9 @@ enum TextInjector {
                                                   unicodeString: base)
                 }
             }
+            // Explicitly none, or a stray held modifier turns typing into shortcuts.
+            keyDown.flags = []
+            keyUp.flags = []
             keyDown.post(tap: .cghidEventTap)
             keyUp.post(tap: .cghidEventTap)
             if charDelay > 0 {
@@ -194,7 +200,7 @@ enum TextInjector {
     /// Send a macOS notification when CGEvent paste fails.
     private static func sendFallbackNotification() {
         let content = UNMutableNotificationContent()
-        content.title = "Voice Brother"
+        content.title = "说吧"
         content.body = "文字已复制到剪贴板，请手动 Cmd+V 粘贴"
         content.sound = .default
 

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<string>zh-Hans</string>
 	<key>CFBundleDisplayName</key>
 	<string>Voice Brother</string>
 	<key>CFBundleExecutable</key>
@@ -12,6 +12,10 @@
 	<string>com.voicebrother.app</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+	</array>
 	<key>CFBundleName</key>
 	<string>Voice Brother</string>
 	<key>CFBundlePackageType</key>
@@ -20,19 +24,21 @@
 	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
 	<string>1.0.0</string>
+	<key>LSHasLocalizedDisplayName</key>
+	<true/>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSAccessibilityUsageDescription</key>
-	<string>Voice Brother 需要辅助功能权限来监听全局键盘快捷键（例如按住右 Option 说话），以及在输入栏光标处直接粘贴识别结果。</string>
+	<string>说吧需要辅助功能权限来监听全局键盘快捷键（例如按住右 Option 说话），以及在输入栏光标处直接粘贴识别结果。</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Voice Brother 通过系统事件把识别结果粘贴到当前聚焦的输入栏。</string>
+	<string>说吧通过系统事件把识别结果粘贴到当前聚焦的输入栏。</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Voice Brother. All rights reserved.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Voice Brother 需要麦克风权限来录制你的语音并离线识别为文字。</string>
+	<string>说吧需要麦克风权限来录制你的语音并离线识别为文字。</string>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Voice Brother 在开启会议纪要时需要屏幕录制权限，用于捕获系统音频（比如视频会议里对方的声音）。</string>
+	<string>说吧在录音时需要屏幕录制权限，用于捕获系统音频（比如视频会议里对方的声音）。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Voice Brother 在启用 Apple 语音识别时需要此权限，离线处理你的语音。</string>
+	<string>说吧在启用 Apple 语音识别时需要此权限，离线处理你的语音。</string>
 </dict>
 </plist>

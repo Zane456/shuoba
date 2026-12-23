@@ -251,17 +251,33 @@ final class KeyboardListener {
     // MARK: - CGEventTap Callback
 
     private static let keyboardCallback: CGEventTapCallBack = { proxy, eventType, event, refcon -> Unmanaged<CGEvent>? in
-        guard let refcon = refcon else { return Unmanaged.passRetained(event) }
+        guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
         let listener = Unmanaged<KeyboardListener>.fromOpaque(refcon).takeUnretainedValue()
         return listener.handleEvent(eventType: eventType, event: event)
     }
 
+    private var isTriggerPhysicallyDown: Bool {
+        if let button = triggerMouseButton, let cgButton = CGMouseButton(rawValue: UInt32(button)) {
+            return CGEventSource.buttonState(.hidSystemState, button: cgButton)
+        }
+        return CGEventSource.keyState(.hidSystemState, key: triggerKey)
+    }
+
+    // The tap hands us +0 events and expects the same event back at +0;
+    // passRetained here leaked one CGEvent per keystroke system-wide.
     private func handleEvent(eventType: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if eventType == .tapDisabledByTimeout || eventType == .tapDisabledByUserInput {
             if let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
-            return Unmanaged.passRetained(event)
+            // A release that happened while the tap was off was never delivered.
+            // Without this the recording runs on to its 120s safety stop.
+            if pressed, !isTriggerPhysicallyDown {
+                pressed = false
+                let callback = onRelease
+                DispatchQueue.global(qos: .userInitiated).async { callback() }
+            }
+            return Unmanaged.passUnretained(event)
         }
 
         // Mouse-side-button trigger. Mouse buttons give us explicit down/up events
@@ -271,11 +287,11 @@ final class KeyboardListener {
         // navigation doesn't double-fire while the user is recording.
         if eventType == .otherMouseDown || eventType == .otherMouseUp {
             guard let myButton = triggerMouseButton, !isMeetingActive else {
-                return Unmanaged.passRetained(event)
+                return Unmanaged.passUnretained(event)
             }
             let buttonNumber = Int(event.getIntegerValueField(.mouseEventButtonNumber))
             guard buttonNumber == myButton else {
-                return Unmanaged.passRetained(event)
+                return Unmanaged.passUnretained(event)
             }
             // Disruptive modifier guard: if the user is holding any modifier
             // (Cmd/Shift/Option/Control) when they click the side button,
@@ -290,7 +306,7 @@ final class KeyboardListener {
                     pressed = false
                     cancelPending = true
                 }
-                return Unmanaged.passRetained(event)
+                return Unmanaged.passUnretained(event)
             }
             if eventType == .otherMouseDown {
                 if !pressed {
@@ -325,7 +341,7 @@ final class KeyboardListener {
                 cancelPending = true
                 return nil // swallow ESC
             }
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
 
         // Space key handling during recording
@@ -333,7 +349,7 @@ final class KeyboardListener {
             if pressed && keycode == 0x31 { // space
                 if eventType == .keyDown {
                     if isMeetingActive {
-                        return Unmanaged.passRetained(event)
+                        return Unmanaged.passUnretained(event)
                     }
                     onReposition()
                     spaceSwallowed = true
@@ -343,7 +359,7 @@ final class KeyboardListener {
                     return nil
                 }
             }
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
 
         // Modifier key state changes (flagsChanged)
@@ -397,7 +413,7 @@ final class KeyboardListener {
                     }
                 }
             }
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
 
         if keycode == 0x36 || keycode == 0x37 { // cmd_r or cmd_l
@@ -433,7 +449,7 @@ final class KeyboardListener {
 
             // Meeting active → suppress single-key events (but dual-command detection above still runs)
             if isMeetingActive {
-                return Unmanaged.passRetained(event)
+                return Unmanaged.passUnretained(event)
             }
 
             // Single trigger key handling (voice recording)
@@ -469,6 +485,6 @@ final class KeyboardListener {
             }
         }
 
-        return Unmanaged.passRetained(event)
+        return Unmanaged.passUnretained(event)
     }
 }

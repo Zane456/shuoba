@@ -1,4 +1,3 @@
-import AVFoundation
 import Foundation
 
 /// Owns the meeting's on-disk artifacts: the timestamped Markdown transcript
@@ -30,7 +29,7 @@ final class MeetingTranscriptWriter {
     /// Written in the same loop that mixes audio for ASR, so we don't double
     /// the CPU cost of resampling. Deleted at finalize if the meeting was
     /// empty (no speech captured).
-    var audioFile: AVAudioFile?
+    var audioFile: WAVStreamWriter?
     var audioFilePath: String?
     /// Absolute path of the screen-recording `.mov` for the current meeting.
     /// Set in `initMarkdown` alongside the markdown/WAV paths so all three
@@ -41,14 +40,6 @@ final class MeetingTranscriptWriter {
     /// Used to skip saving + summarising when a meeting captured no speech
     /// (e.g. user toggled recording then walked away from the mic).
     var transcribedSegmentCount: Int = 0
-
-    /// Pre-allocated format used to hand Float32 samples to AVAudioFile, which
-    /// internally transcodes to Int16 LPCM for the WAV file.
-    private lazy var audioWriteFormat: AVAudioFormat? =
-        AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                      sampleRate: MeetingService.sampleRate,
-                      channels: 1,
-                      interleaved: false)
 
     // MARK: - Soft-merge state for appendSegment
     //
@@ -103,21 +94,8 @@ final class MeetingTranscriptWriter {
         // same timestamp so the meeting's files group together.
         let videoFilename = "录屏_\(ts).mov"
         videoFilePath = (savePath as NSString).appendingPathComponent(videoFilename)
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: MeetingService.sampleRate,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-        ]
         do {
-            audioFile = try AVAudioFile(
-                forWriting: URL(fileURLWithPath: audioPath),
-                settings: settings,
-                commonFormat: .pcmFormatFloat32,
-                interleaved: false
-            )
+            audioFile = try WAVStreamWriter(path: audioPath, sampleRate: Int(MeetingService.sampleRate))
         } catch {
             NSLog("%@", "[MeetingService] Failed to open audio WAV for writing: \(error)")
             audioFile = nil
@@ -171,7 +149,7 @@ final class MeetingTranscriptWriter {
         do {
             var content = try String(contentsOfFile: path, encoding: .utf8)
             content = content.replacingOccurrences(
-                of: "- 时间：\(startTimeStr) - \n",
+                of: "- 时间：\(startTimeStr) -\n",
                 with: "- 时间：\(startTimeStr) - \(endTimeStr)\n"
             )
             content = content.replacingOccurrences(
@@ -268,19 +246,9 @@ final class MeetingTranscriptWriter {
     /// want audio-file trouble to kill the ASR path that's the user's
     /// primary experience.
     func appendAudioSamples(_ samples: [Float]) {
-        guard let audioFile = audioFile,
-              let format = audioWriteFormat,
-              !samples.isEmpty,
-              let buffer = AVAudioPCMBuffer(pcmFormat: format,
-                                            frameCapacity: AVAudioFrameCount(samples.count)) else { return }
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        if let channel = buffer.floatChannelData?[0] {
-            samples.withUnsafeBufferPointer { src in
-                channel.update(from: src.baseAddress!, count: samples.count)
-            }
-        }
+        guard let audioFile, !samples.isEmpty else { return }
         do {
-            try audioFile.write(from: buffer)
+            try audioFile.append(samples)
         } catch {
             NSLog("%@", "[MeetingService] Audio WAV write failed: \(error) — dropping future samples")
             self.audioFile = nil
@@ -301,4 +269,39 @@ final class MeetingTranscriptWriter {
             try? data.write(to: URL(fileURLWithPath: path))
         }
     }
+}
+
+/// Mono Int16 WAV whose header is refreshed on every append, so the recording is
+/// readable even if the process is killed. AVAudioFile only writes its sizes on
+/// close: a killed meeting left hundreds of MB that opened as 0 frames.
+final class WAVStreamWriter {
+    private let handle: FileHandle
+    private var dataBytes = 0
+
+    init(path: String, sampleRate: Int) throws {
+        func le<T: FixedWidthInteger>(_ v: T) -> Data { withUnsafeBytes(of: v.littleEndian) { Data($0) } }
+        var header = Data("RIFF".utf8) + le(UInt32(36)) + Data("WAVEfmt ".utf8)
+        header += le(UInt32(16)) + le(UInt16(1)) + le(UInt16(1))
+        header += le(UInt32(sampleRate)) + le(UInt32(sampleRate * 2)) + le(UInt16(2)) + le(UInt16(16))
+        header += Data("data".utf8) + le(UInt32(0))
+        try header.write(to: URL(fileURLWithPath: path))
+        handle = try FileHandle(forUpdating: URL(fileURLWithPath: path))
+        try handle.seekToEnd()
+    }
+
+    func append(_ samples: [Float]) throws {
+        let pcm = samples.map { Int16(max(-1, min(1, $0)) * Float(Int16.max)).littleEndian }
+        try handle.write(contentsOf: pcm.withUnsafeBytes { Data($0) })
+        dataBytes += pcm.count * 2
+        try patch(UInt32(36 + dataBytes), at: 4)
+        try patch(UInt32(dataBytes), at: 40)
+        try handle.seekToEnd()
+    }
+
+    private func patch(_ value: UInt32, at offset: UInt64) throws {
+        try handle.seek(toOffset: offset)
+        try handle.write(contentsOf: withUnsafeBytes(of: value.littleEndian) { Data($0) })
+    }
+
+    deinit { try? handle.close() }
 }

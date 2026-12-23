@@ -84,16 +84,16 @@ actor HistoryStore {
         }
     }
 
-    func fetchAll(limit: Int? = nil, offset: Int = 0) -> [TranscriptionRecord] {
-        let sql: String
-        if let limit {
-            sql = "SELECT * FROM transcription_history ORDER BY created_at DESC LIMIT \(limit) OFFSET \(offset);"
-        } else {
-            sql = "SELECT * FROM transcription_history ORDER BY created_at DESC;"
-        }
+    /// `query` keeps only records whose text contains it (ASCII case-insensitive).
+    func fetchAll(limit: Int? = nil, offset: Int = 0, matching query: String = "") -> [TranscriptionRecord] {
+        var sql = "SELECT * FROM transcription_history"
+        if !query.isEmpty { sql += " WHERE instr(lower(text), lower(?1)) > 0" }
+        sql += " ORDER BY created_at DESC"
+        if let limit { sql += " LIMIT \(limit) OFFSET \(offset)" }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(stmt) }
+        if !query.isEmpty { bind(stmt, 1, query) }
 
         var records: [TranscriptionRecord] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
@@ -166,19 +166,22 @@ actor HistoryStore {
         }
     }
 
-    func getStatistics() -> Statistics {
+    /// Totals for records created at or after `start` (nil = everything).
+    func getStatistics(since start: Date? = nil) -> Statistics {
         let sql = """
         SELECT
             COALESCE(SUM(duration_seconds), 0),
             COALESCE(SUM(character_count), 0),
             COUNT(*)
-        FROM transcription_history;
+        FROM transcription_history
+        WHERE created_at >= ?1;
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             return Statistics(totalDuration: 0, totalCharacters: 0, recordCount: 0)
         }
         defer { sqlite3_finalize(stmt) }
+        bind(stmt, 1, start.map(iso.string(from:)) ?? "")
 
         if sqlite3_step(stmt) == SQLITE_ROW {
             return Statistics(
@@ -198,7 +201,12 @@ actor HistoryStore {
         let months = max(1, UserDefaults.standard.object(forKey: "historyRetentionMonths") as? Int ?? 2)
         guard let cutoffDate = Calendar.current.date(byAdding: .month, value: -months, to: Date()) else { return }
         let cutoff = iso.string(from: cutoffDate)
-        let sql = "DELETE FROM transcription_history WHERE created_at < ?;"
+        // After a long break every record is past the window; deleting them all at
+        // launch would silently empty the history. Prune only once there is newer data.
+        let sql = """
+        DELETE FROM transcription_history WHERE created_at < ?1
+        AND EXISTS (SELECT 1 FROM transcription_history WHERE created_at >= ?1);
+        """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
         defer { sqlite3_finalize(stmt) }

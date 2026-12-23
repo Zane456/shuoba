@@ -26,6 +26,8 @@ final class MeetingRecordingLoop {
     private let writer: MeetingTranscriptWriter
     private let transcriber: MeetingSegmentTranscriber
     private let configManager: ConfigManager
+    /// Format the running mic tap was installed with.
+    private var micFormat: AVAudioFormat?
     weak var service: MeetingService?
 
     init(audioBuffer: AudioChunkBuffer,
@@ -55,79 +57,21 @@ final class MeetingRecordingLoop {
         isRecording = true
         audioBuffer.clearAll()
 
-        // Start microphone capture.
-        let micEngine = AVAudioEngine()
-        let inputNode = micEngine.inputNode
-        let micFormat = inputNode.outputFormat(forBus: 0)
-        let targetFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: MeetingService.sampleRate,
-            channels: 1,
-            interleaved: false
-        )!
-
-        // 某些场景（如微信通话）系统会把输入切到 VPIO 多通道模式，这种格式无标准
-        // channel layout，AVAudioConverter 无法降混（会输出全 0）。转换器只做采样率
-        // 转换，降混在 tap 里手动取 ch0。麦克风增益由下游 mixAudio 的 RMS 归一化处理。
-        let micMonoFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: micFormat.sampleRate,
-            channels: 1,
-            interleaved: false
-        )!
-        let micConverter = AVAudioConverter(from: micMonoFormat, to: targetFormat)!
-
-        inputNode.installTap(onBus: 0, bufferSize: 4096, format: micFormat) { [weak self] buffer, _ in
-            guard let self = self, self.isRecording else { return }
-
-            // Compute RMS audio level for waveform animation
-            if let rawChannel = buffer.floatChannelData?[0] {
-                let frameLength = Int(buffer.frameLength)
-                var sum: Float = 0
-                for i in 0..<frameLength {
-                    sum += rawChannel[i] * rawChannel[i]
-                }
-                let rms = sqrtf(sum / Float(max(frameLength, 1)))
-                // Same window as VoiceService — raw mic level without VPIO/AGC.
-                let level = self.audioLevelTracker.setMic(MeetingService.waveformLevel(rms: rms))
-                DispatchQueue.main.async {
-                    self.service?.overlay.updateAudioLevel(level)
-                }
-            }
-
-            // VP 给的是多通道 buffer（各通道内容相同），手动取 ch0 拼成单声道，
-            // 再交给转换器做采样率转换。
-            guard buffer.frameLength > 0, let srcChannel = buffer.floatChannelData?[0] else { return }
-            guard let monoBuffer = AVAudioPCMBuffer(
-                pcmFormat: micMonoFormat,
-                frameCapacity: buffer.frameLength
-            ) else { return }
-            monoBuffer.frameLength = buffer.frameLength
-            memcpy(monoBuffer.floatChannelData![0], srcChannel,
-                   Int(buffer.frameLength) * MemoryLayout<Float>.size)
-
-            let frameCount = AVAudioFrameCount(Double(buffer.frameLength) * MeetingService.sampleRate / micFormat.sampleRate)
-            guard let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: frameCount) else { return }
-
-            var error: NSError?
-            let status = micConverter.convert(to: converted, error: &error) { _, outStatus in
-                outStatus.pointee = .haveData
-                return monoBuffer
-            }
-            guard status != .error else { return }
-
-            if let channelData = converted.floatChannelData {
-                let samples = Array(UnsafeBufferPointer(
-                    start: channelData[0],
-                    count: Int(converted.frameLength)
-                ))
-                self.audioBuffer.appendMic(samples)
+        try startMicrophone()
+        // The engine stops itself when the input device changes (headset plugged
+        // in, a call ending). Without a rebuild the rest of the meeting has no mic.
+        let micObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main
+        ) { [weak self] note in
+            let changed = note.object as? AVAudioEngine
+            Task { @MainActor in
+                guard let self, let service = self.service, self.isRecording,
+                      let changed, changed === service.audioEngine, let format = self.micFormat,
+                      AudioEngineController.needsRebuild(changed, tappedWith: format) else { return }
+                self.restartMicrophone()
             }
         }
-
-        service.audioEngine = micEngine
-        try micEngine.start()
-        DebugLog.write("[MeetingService] Mic engine started: outputFormat=\(micFormat.sampleRate)Hz/\(micFormat.channelCount)ch, inputFormat=\(inputNode.inputFormat(forBus: 0).sampleRate)Hz/\(inputNode.inputFormat(forBus: 0).channelCount)ch, voiceProcessing=\(inputNode.isVoiceProcessingEnabled)")
+        defer { NotificationCenter.default.removeObserver(micObserver) }
 
         // Snapshot the screen-recording preference once for this meeting — the
         // UI toggle is disabled while a meeting runs, so this can't change.
@@ -178,7 +122,7 @@ final class MeetingRecordingLoop {
                 service.screenRecorder = recorder
             }
 
-            let stream = SCStream(filter: filter, configuration: config, delegate: nil)
+            let stream = SCStream(filter: filter, configuration: config, delegate: service)
             try stream.addStreamOutput(service, type: .audio, sampleHandlerQueue: DispatchQueue(label: "sysaudio"))
             if let recorder = service.screenRecorder {
                 try stream.addStreamOutput(recorder, type: .screen, sampleHandlerQueue: recorder.outputQueue)
@@ -210,6 +154,7 @@ final class MeetingRecordingLoop {
         accumulated.reserveCapacity(reserveCapacity)
         var segmentStartTime = Date()
 
+        var mixer = MeetingMixer()
         while isRecording {
             try await Task.sleep(nanoseconds: 500_000_000) // 0.5 second (reduced from 1s)
 
@@ -226,7 +171,8 @@ final class MeetingRecordingLoop {
             DebugLog.write("[MeetingService] window mic[chunks=\(currentMic.count) samples=\(micSamples) RMS=\(String(format: "%.5f", micRMS))] sys[chunks=\(currentSys.count) samples=\(sysSamples) RMS=\(String(format: "%.5f", sysRMS))]")
 
             // Mix audio
-            if let mixed = mixAudio(sysChunks: currentSys, micChunks: currentMic), !mixed.isEmpty {
+            let mixed = mixer.mix(mic: currentMic, system: currentSys)
+            if !mixed.isEmpty {
                 accumulated.append(contentsOf: mixed)
                 // Stream the same mixed samples to the WAV file. Doing it here
                 // means the archive audio is always exactly what ASR heard —
@@ -240,7 +186,7 @@ final class MeetingRecordingLoop {
             let duration = Double(accumulated.count) / MeetingService.sampleRate
 
             if duration >= MeetingService.vadMinAccumulate {
-                let cutPoint = findCutPoint(in: accumulated)
+                let cutPoint = await findCutPoint(in: accumulated)
 
                 if cutPoint != nil || duration >= MeetingService.vadForceCut {
                     let rawCut = cutPoint ?? accumulated.count
@@ -259,6 +205,15 @@ final class MeetingRecordingLoop {
             }
         }
 
+        let (lastMic, lastSystem) = audioBuffer.swapAll()
+        let rest = mixer.mix(mic: lastMic, system: lastSystem, flush: true)
+        if !rest.isEmpty {
+            accumulated.append(contentsOf: rest)
+            writer.appendAudioSamples(rest)
+            service.screenRecorder?.appendAudio(rest)
+        }
+        DebugLog.write("[MeetingService] mic muted as speaker echo for \(mixer.mutedTicks) ticks (0.5s each)")
+
         // Process remaining audio
         if accumulated.count > Int(MeetingService.sampleRate) {
             transcriber.transcribeSegment(accumulated, timestamp: segmentStartTime)
@@ -270,8 +225,10 @@ final class MeetingRecordingLoop {
         service.pendingTranscriptionTask = nil
 
         // Stop captures
-        inputNode.removeTap(onBus: 0)
-        micEngine.stop()
+        if let micEngine = service.audioEngine {
+            micEngine.stop()
+            micEngine.inputNode.removeTap(onBus: 0)
+        }
         service.audioEngine = nil
 
         if let stream = service.scStream {
@@ -337,26 +294,130 @@ final class MeetingRecordingLoop {
         // but only if a newer meeting hasn't since claimed the badge.
         if !isEmptyMeeting, configManager.meetingLLMEnabled,
            let path = writer.markdownFilePath {
-            Task { @MainActor [weak service] in
-                guard let service else { return }
-                service.summaryError = nil
-                do {
-                    try await service.summarizer.summarize(transcriptPath: path)
-                    NotificationCenter.default.post(name: .meetingFilesDidChange, object: nil)
-                } catch {
-                    service.summaryError = error.localizedDescription
-                    NSLog("%@", "[MeetingService] Summarization failed: \(error)")
-                }
-                if service.processingMarkdownPath == path {
-                    service.processingMarkdownPath = nil
-                }
-            }
+            service.summarize(path: path)
         } else {
             service.processingMarkdownPath = nil
         }
     }
 
-    // MARK: - Audio Mixing (vDSP-optimized, minimal allocations)
+    // MARK: - Microphone
+
+    private func restartMicrophone(attempt: Int = 1) {
+        guard let service, isRecording else { return }
+        if let old = service.audioEngine {
+            old.stop()
+            old.inputNode.removeTap(onBus: 0)
+            service.audioEngine = nil
+        }
+        do {
+            try startMicrophone()
+            DebugLog.warn("[MeetingService] Mic engine rebuilt after input device change")
+        } catch {
+            DebugLog.error("[MeetingService] Mic rebuild attempt \(attempt) failed: \(error)")
+            guard attempt < 5 else {
+                writer.writeToFile("\n\n> ⚠️ 录音设备切换后麦克风未能恢复，此后仅录到系统音频。\n\n")
+                service.warnDuringMeeting("麦克风已断开，会议仅录系统音频")
+                return
+            }
+            // The new device needs a moment before it reports a valid format.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                self?.restartMicrophone(attempt: attempt + 1)
+            }
+        }
+    }
+
+    private func startMicrophone() throws {
+        guard let service else { return }
+        let micEngine = AVAudioEngine()
+        let inputNode = micEngine.inputNode
+        let micFormat = AudioEngineController.configureInput(of: micEngine, unlessHeadsetInUse: true)
+        self.micFormat = micFormat
+        // 0 Hz = no input device; building a converter from it would trap.
+        guard micFormat.sampleRate > 0, micFormat.channelCount > 0 else {
+            throw NSError(domain: "MeetingService", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "没有可用的麦克风"
+            ])
+        }
+        let targetFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: MeetingService.sampleRate,
+            channels: 1,
+            interleaved: false
+        )!
+
+        // 某些场景（如微信通话）系统会把输入切到 VPIO 多通道模式，这种格式无标准
+        // channel layout，AVAudioConverter 无法降混（会输出全 0）。转换器只做采样率
+        // 转换，tap 里手动取最响的一路（同 AudioEngineController）。麦克风增益由下游 mixAudio 的 RMS 归一化处理。
+        let micMonoFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: micFormat.sampleRate,
+            channels: 1,
+            interleaved: false
+        )!
+        let micConverter = AVAudioConverter(from: micMonoFormat, to: targetFormat)!
+
+        var lockedChannel: Int?  // tap thread only
+        inputNode.installTap(onBus: 0, bufferSize: 4096, format: micFormat) { [weak self] buffer, _ in
+            guard let self = self, self.isRecording else { return }
+
+            let levels = AudioEngineController.channelLevels(buffer)
+            let loudest = levels.indices.max { levels[$0] < levels[$1] } ?? 0
+            let channel = lockedChannel ?? loudest
+            if lockedChannel == nil, let level = levels.max(), level > 0.0005 { lockedChannel = loudest }
+
+            // Compute RMS audio level for waveform animation
+            if let rawChannel = buffer.floatChannelData?[channel] {
+                let frameLength = Int(buffer.frameLength)
+                var sum: Float = 0
+                for i in 0..<frameLength {
+                    sum += rawChannel[i] * rawChannel[i]
+                }
+                let rms = sqrtf(sum / Float(max(frameLength, 1)))
+                // Same window as VoiceService — raw mic level without VPIO/AGC.
+                let level = self.audioLevelTracker.setMic(MeetingService.waveformLevel(rms: rms))
+                DispatchQueue.main.async {
+                    self.service?.overlay.updateAudioLevel(level)
+                }
+            }
+
+            guard buffer.frameLength > 0, let srcChannel = buffer.floatChannelData?[channel] else { return }
+            guard let monoBuffer = AVAudioPCMBuffer(
+                pcmFormat: micMonoFormat,
+                frameCapacity: buffer.frameLength
+            ) else { return }
+            monoBuffer.frameLength = buffer.frameLength
+            memcpy(monoBuffer.floatChannelData![0], srcChannel,
+                   Int(buffer.frameLength) * MemoryLayout<Float>.size)
+
+            let frameCount = AVAudioFrameCount(Double(buffer.frameLength) * MeetingService.sampleRate / micFormat.sampleRate) + 64
+            guard let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: frameCount) else { return }
+
+            var error: NSError?
+            var supplied = false  // each buffer once — see AudioEngineController
+            let status = micConverter.convert(to: converted, error: &error) { _, outStatus in
+                guard !supplied else { outStatus.pointee = .noDataNow; return nil }
+                supplied = true
+                outStatus.pointee = .haveData
+                return monoBuffer
+            }
+            guard status != .error else { return }
+
+            if let channelData = converted.floatChannelData {
+                let samples = Array(UnsafeBufferPointer(
+                    start: channelData[0],
+                    count: Int(converted.frameLength)
+                ))
+                self.audioBuffer.appendMic(samples)
+            }
+        }
+
+        service.audioEngine = micEngine
+        try micEngine.start()
+        DebugLog.write("[MeetingService] Mic engine started: outputFormat=\(micFormat.sampleRate)Hz/\(micFormat.channelCount)ch, inputFormat=\(inputNode.inputFormat(forBus: 0).sampleRate)Hz/\(inputNode.inputFormat(forBus: 0).channelCount)ch, voiceProcessing=\(inputNode.isVoiceProcessingEnabled)")
+    }
+
+    // MARK: - Diagnostics
 
     /// Diagnostic helper: RMS across a list of audio chunks. Returns 0 when empty.
     static func rmsOfChunks(_ chunks: [[Float]]) -> Float {
@@ -367,83 +428,6 @@ final class MeetingRecordingLoop {
             count += chunk.count
         }
         return count > 0 ? (sum / Float(count)).squareRoot() : 0
-    }
-
-    private func mixAudio(sysChunks: [[Float]], micChunks: [[Float]]) -> [Float]? {
-        // Concatenate chunks into contiguous arrays
-        let sysTotal = sysChunks.reduce(0) { $0 + $1.count }
-        let micTotal = micChunks.reduce(0) { $0 + $1.count }
-
-        if sysTotal == 0 && micTotal == 0 { return nil }
-
-        // Resample system audio from 48kHz to 16kHz in-place
-        var sysAudio: [Float]
-        if sysTotal > 0 {
-            var rawSys = [Float]()
-            rawSys.reserveCapacity(sysTotal)
-            for chunk in sysChunks { rawSys.append(contentsOf: chunk) }
-            sysAudio = resample(rawSys, from: MeetingService.sckSampleRate, to: MeetingService.sampleRate)
-        } else {
-            sysAudio = []
-        }
-
-        var micAudio: [Float]
-        if micTotal > 0 {
-            micAudio = [Float]()
-            micAudio.reserveCapacity(micTotal)
-            for chunk in micChunks { micAudio.append(contentsOf: chunk) }
-        } else {
-            micAudio = []
-        }
-
-        let maxLen = max(sysAudio.count, micAudio.count)
-        if maxLen == 0 { return nil }
-
-        // Zero-pad to same length
-        if sysAudio.count < maxLen {
-            sysAudio.append(contentsOf: repeatElement(Float(0), count: maxLen - sysAudio.count))
-        }
-        if micAudio.count < maxLen {
-            micAudio.append(contentsOf: repeatElement(Float(0), count: maxLen - micAudio.count))
-        }
-
-        // RMS normalization + 50/50 mix using vDSP (single output array, no extra copies)
-        var sysRMS: Float = 0
-        vDSP_rmsqv(sysAudio, 1, &sysRMS, vDSP_Length(maxLen))
-        let sysScale = MeetingService.targetRMS / (sysRMS + MeetingService.epsilon) * 0.5
-
-        var micRMS: Float = 0
-        vDSP_rmsqv(micAudio, 1, &micRMS, vDSP_Length(maxLen))
-        let micScale = MeetingService.targetRMS / (micRMS + MeetingService.epsilon) * 0.5
-
-        // sysAudio *= sysScale (in-place)
-        var sysScaleVar = sysScale
-        vDSP_vsmul(sysAudio, 1, &sysScaleVar, &sysAudio, 1, vDSP_Length(maxLen))
-
-        // sysAudio += micAudio * micScale (in-place, reuse sysAudio as output)
-        var micScaleVar = micScale
-        vDSP_vsma(micAudio, 1, &micScaleVar, sysAudio, 1, &sysAudio, 1, vDSP_Length(maxLen))
-
-        return sysAudio
-    }
-
-    /// Linear interpolation resampling using vDSP.
-    private func resample(_ input: [Float], from inputRate: Double, to outputRate: Double) -> [Float] {
-        guard inputRate != outputRate, !input.isEmpty else { return input }
-        let ratio = inputRate / outputRate
-        let outputCount = Int(Double(input.count) / ratio)
-        guard outputCount > 0 else { return [] }
-
-        var output = [Float](repeating: 0, count: outputCount)
-        // vDSP_vlint performs vectorized linear interpolation
-        var control = [Float](unsafeUninitializedCapacity: outputCount) { buffer, count in
-            for i in 0..<outputCount {
-                buffer[i] = Float(Double(i) * ratio)
-            }
-            count = outputCount
-        }
-        vDSP_vlint(input, &control, 1, &output, 1, vDSP_Length(outputCount), vDSP_Length(input.count))
-        return output
     }
 
     // MARK: - Screen Recording
@@ -468,11 +452,15 @@ final class MeetingRecordingLoop {
 
     // MARK: - VAD Segmentation
 
-    private func findCutPoint(in audio: [Float]) -> Int? {
+    private func findCutPoint(in audio: [Float]) async -> Int? {
         guard let vad = service?.vadModel else { return nil }
 
         let sampleRateInt = Int(MeetingService.sampleRate)
-        let segments = vad.detectSpeech(audio: audio, sampleRate: sampleRateInt)
+        // 20–40s of audio every 0.5s: too heavy for the main thread. The loop
+        // awaits it, so the (non-thread-safe) VAD is still used by one caller at a time.
+        let segments = await Task.detached(priority: .userInitiated) {
+            vad.detectSpeech(audio: audio, sampleRate: sampleRateInt)
+        }.value
 
         if segments.isEmpty {
             return audio.count

@@ -15,9 +15,11 @@ set -euo pipefail
 # ---------- Config ----------
 VERSION="1.0.0"
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-HF_CACHE="$HOME/.cache/huggingface/hub"
-ASR_MODEL_DIR="models--aufklarer--Qwen3-ASR-0.6B-MLX-4bit"
-VAD_MODEL_DIR="models--aufklarer--Silero-VAD-v5-MLX"
+# speech-swift's own cache — the only place the app looks for models.
+MODEL_CACHE="$HOME/Library/Caches/qwen3-speech/models/aufklarer"
+ASR_MODEL_DIR="Qwen3-ASR-0.6B-MLX-4bit"
+VAD_MODEL_DIR="Silero-VAD-v5-CoreML"
+BUILD_DIR="$PROJECT_DIR/build/.tmp-build"
 
 cd "$PROJECT_DIR"
 
@@ -28,22 +30,24 @@ mkdir -p "$OUT"
 
 # ---------- Build Release ----------
 echo "==> 2/6  构建 Release 版本"
+xcodebuild -resolvePackageDependencies -project VoiceBrother.xcodeproj -scheme VoiceBrother \
+    -derivedDataPath "$BUILD_DIR" -skipPackagePluginValidation -quiet
+bash scripts/patch-speech-swift.sh
+
+REL_APP_SRC="$BUILD_DIR/Build/Products/Release/VoiceBrother.app"
+rm -rf "$REL_APP_SRC"   # 旧产物留着会在构建失败时被误打包
 xcodebuild build \
     -project VoiceBrother.xcodeproj \
     -scheme VoiceBrother \
     -configuration Release \
-    -quiet
+    -derivedDataPath "$BUILD_DIR" \
+    -skipPackagePluginValidation \
+    -quiet || true      # LaunchServices 注册偶发报错但产物完整，以产物为准
 
-REL_APP_SRC=$(find "$HOME/Library/Developer/Xcode/DerivedData" \
-    -maxdepth 5 \
-    -path "*/Build/Products/Release/VoiceBrother.app" \
-    -print -quit)
-
-if [[ -z "$REL_APP_SRC" ]]; then
-    echo "找不到 Release 版本的 VoiceBrother.app" >&2
+if [[ ! -x "$REL_APP_SRC/Contents/MacOS/VoiceBrother" ]]; then
+    echo "构建失败，没有产出 VoiceBrother.app" >&2
     exit 1
 fi
-echo "    找到: $REL_APP_SRC"
 
 # ---------- Copy + clean app ----------
 echo "==> 3/6  复制 app 并剥掉 quarantine / 重新 ad-hoc 签名"
@@ -60,36 +64,12 @@ codesign --force --deep --sign - "$APP_DST" >/dev/null 2>&1 || true
 echo "==> 4/6  打包 0.6B ASR 模型 + VAD 模型"
 mkdir -p "$OUT/models"
 for dir in "$ASR_MODEL_DIR" "$VAD_MODEL_DIR"; do
-    if [[ -d "$HF_CACHE/$dir" ]]; then
-        echo "    复制 $dir"
-        cp -R "$HF_CACHE/$dir" "$OUT/models/"
-    else
-        echo "    ⚠️ 缺失 $HF_CACHE/$dir  (跳过)"
+    if [[ ! -d "$MODEL_CACHE/$dir" ]]; then
+        echo "缺少模型 $MODEL_CACHE/$dir，先在 App 里下载一次" >&2
+        exit 1
     fi
-done
-
-# Stamp empty `.metadata` files for every safetensors + tokenizer/config file
-# in each snapshot. The speech-swift cache-fast-path patch
-# (HuggingFaceDownloader.isLocalCacheComplete) only trusts a cache that has
-# these HF metadata markers — without them it falls through to hub.snapshot(),
-# which tries to reach HuggingFace on every launch. Friends behind the GFW
-# would hang there. The patch checks existence only, so empty stubs are enough.
-echo "    生成 HuggingFace metadata 标记（跳过联网校验）"
-for model_root in "$OUT/models"/*/; do
-    for snap in "$model_root"snapshots/*/; do
-        [[ -d "$snap" ]] || continue
-        meta_dir="$snap.cache/huggingface/download"
-        mkdir -p "$meta_dir"
-        # Stamp every regular file present in the snapshot (safetensors, config,
-        # tokenizer, merges, vocab...). Symlinks resolve to real blobs; existence
-        # of the link itself is what matters here.
-        for f in "$snap"*; do
-            [[ -e "$f" ]] || continue
-            name=$(basename "$f")
-            [[ "$name" == ".cache" ]] && continue
-            : > "$meta_dir/${name}.metadata"
-        done
-    done
+    echo "    复制 $dir"
+    cp -R "$MODEL_CACHE/$dir" "$OUT/models/"   # 含 .cache 元数据，朋友那边免联网校验
 done
 
 # ---------- Installer ----------
@@ -104,7 +84,7 @@ cd "$(dirname "$0")"
 
 echo ""
 echo "============================================"
-echo "  Voice Brother 一键安装"
+echo "  说吧 一键安装"
 echo "============================================"
 echo ""
 
@@ -117,23 +97,23 @@ echo "→ 正在把 VoiceBrother.app 复制到 /Applications/"
 cp -R "VoiceBrother.app" "/Applications/"
 xattr -dr com.apple.quarantine "/Applications/VoiceBrother.app" 2>/dev/null || true
 
-# 2. Copy models to ~/.cache/huggingface/hub
-HF_DIR="$HOME/.cache/huggingface/hub"
-mkdir -p "$HF_DIR"
+# 2. Copy models to where the app looks for them
+MODEL_DIR="$HOME/Library/Caches/qwen3-speech/models/aufklarer"
+mkdir -p "$MODEL_DIR"
 for d in models/*/; do
     name="$(basename "$d")"
-    if [[ -d "$HF_DIR/$name" ]]; then
+    if [[ -d "$MODEL_DIR/$name" ]]; then
         echo "→ 模型 $name 已存在，跳过"
     else
         echo "→ 安装模型 $name"
-        cp -R "$d" "$HF_DIR/"
+        cp -R "${d%/}" "$MODEL_DIR/"   # 去掉结尾斜杠，否则 macOS 只复制目录里的内容
     fi
 done
 
 echo ""
 echo "✓ 安装完成。"
 echo ""
-echo "  正在打开 Voice Brother..."
+echo "  正在打开说吧..."
 echo ""
 open "/Applications/VoiceBrother.app"
 
@@ -145,7 +125,7 @@ INSTALLER
 chmod +x "$OUT/安装.command"
 
 cat > "$OUT/使用说明.txt" <<'README'
-Voice Brother — 使用说明
+说吧（Voice Brother）— 使用说明
 ==============================
 
 硬件要求：Apple Silicon Mac（M1/M2/M3/M4 芯片），macOS 14 或更新版本。
@@ -161,7 +141,7 @@ Voice Brother — 使用说明
    （第一次必须右键打开，之后就不会再弹了。）
 
 3. 终端会自动把 app 装到 /应用程序/，把模型放到缓存目录，
-   然后自动启动 Voice Brother。
+   然后自动启动说吧。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 首次启动 — 授权说明
@@ -171,7 +151,7 @@ Voice Brother — 使用说明
 
   1. 辅助功能（用于全局快捷键监听）
      弹窗出现后会自动跳到系统设置，
-     在「隐私与安全 → 辅助功能」里打开 Voice Brother 开关。
+     在「隐私与安全 → 辅助功能」里打开「说吧」开关。
 
   2. 麦克风（用于录音）
      弹「好」或「允许」。
@@ -194,7 +174,7 @@ AI 云端功能（可选，默认关闭）
 「语音 → AI 大模型」和「会议 → 摘要」支持接入你自己的 API Key
 做文本润色/摘要。推荐用 OpenRouter（一个 key 通用多家模型）。
 
-API Key 保存在你 Mac 的 Keychain 中，不会被上传。
+API Key 保存在你 Mac 本地的受限文件中，不会被上传。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 出问题？
@@ -206,8 +186,8 @@ API Key 保存在你 Mac 的 Keychain 中，不会被上传。
   • 首次启动模型加载慢 →
     如果模型已经预装，应该 2-3 秒就绪；
     如果看到「下载中」，说明缓存没装好，检查
-    ~/.cache/huggingface/hub/ 下是否有
-    models--aufklarer--Qwen3-ASR-0.6B-MLX-4bit 这个文件夹。
+    ~/Library/Caches/qwen3-speech/models/aufklarer/ 下是否有
+    Qwen3-ASR-0.6B-MLX-4bit 这个文件夹。
 
   • 快捷键按了没反应 →
     确认「辅助功能」权限是开着的（系统设置 → 隐私与安全）。

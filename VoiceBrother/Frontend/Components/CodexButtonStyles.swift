@@ -1,9 +1,6 @@
 import SwiftUI
 
-/// Codex primary CTA — near-black filled + white text (works in light & dark).
-/// Per Codex spec: the primary button uses `textPrimary` as fill (not accent),
-/// because in Codex's design language "filled with foreground" is what reads
-/// as "primary action", not "filled with brand color".
+/// Primary action — blue fill, white text.
 struct CodexPrimaryButtonStyle: ButtonStyle {
     @EnvironmentObject private var theme: ThemeManager
     var minHeight: CGFloat = 32
@@ -11,7 +8,7 @@ struct CodexPrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: .semibold))
-            .foregroundColor(theme.isDark ? .white : .white)
+            .foregroundColor(.white)
             .padding(.horizontal, Spacing.lg)
             .padding(.vertical, Spacing.sm)
             .frame(minHeight: minHeight)
@@ -19,13 +16,12 @@ struct CodexPrimaryButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous)
                     .fill(buttonFill(configuration: configuration))
             )
-            .animation(.easeOut(duration: theme.durationBasic), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.spring(duration: 0.25, bounce: 0.4), value: configuration.isPressed)
     }
 
     private func buttonFill(configuration: Configuration) -> Color {
-        // Codex uses opacity layering for press states (color-mix with transparent).
-        let base = theme.isDark ? Color(hex: "0D0D0D") : theme.textPrimary
-        return configuration.isPressed ? base.opacity(0.85) : base
+        configuration.isPressed ? theme.accentFill.opacity(0.85) : theme.accentFill
     }
 }
 
@@ -51,7 +47,8 @@ struct CodexSecondaryButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous)
                     .stroke(theme.border, lineWidth: 1)
             )
-            .animation(.easeOut(duration: theme.durationBasic), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.spring(duration: 0.25, bounce: 0.4), value: configuration.isPressed)
     }
 }
 
@@ -77,6 +74,7 @@ struct CodexDestructiveButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: theme.radiusMd, style: .continuous)
                     .stroke(theme.destructive.opacity(0.5), lineWidth: 1)
             )
-            .animation(.easeOut(duration: theme.durationBasic), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.spring(duration: 0.25, bounce: 0.4), value: configuration.isPressed)
     }
 }

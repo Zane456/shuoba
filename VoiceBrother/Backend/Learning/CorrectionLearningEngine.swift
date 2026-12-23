@@ -197,19 +197,22 @@ final class CorrectionLearningEngine {
     /// Observe a user correction of a past transcription. Never throws —
     /// a failure simply means nothing was learned.
     @discardableResult
-    func learn(originalText: String, correctedText: String, bundleID: String = "") -> LearnResult {
+    func learn(displayedText: String, rawText: String, correctedText: String, bundleID: String = "") -> LearnResult {
         // Record every correction attempt that reaches the engine, so the
         // journal always shows whether learning succeeded — and if not, why.
-        journal.log("EDIT    收到编辑 \"\(originalText.prefix(40))\" → \"\(correctedText.prefix(40))\"")
+        journal.log("EDIT    收到编辑 \"\(displayedText.prefix(40))\" → \"\(correctedText.prefix(40))\"")
 
         // Pre-migration history record with no raw ASR text — there is nothing
         // reliable to diff against, so this edit cannot be learned.
-        guard !originalText.isEmpty else {
+        guard !rawText.isEmpty else {
             journal.log("SKIP    该记录无原始 ASR 文本（旧记录），无法学习")
             return LearnResult(learned: false, from: "", to: "", message: "")
         }
 
-        guard let pair = CorrectionDiff.extract(original: originalText, corrected: correctedText) else {
+        // Diff against what the user saw and edited. Diffing the raw ASR text mixes in
+        // our own filler/number changes, and hides a reversal: undoing a learned rule
+        // turns the text back into the raw one, i.e. "no change".
+        guard let pair = CorrectionDiff.extract(original: displayedText, corrected: correctedText) else {
             journal.log("SKIP    编辑无法提炼成规则（无改动 / 纯增删 / 整句重写 / 跨度过短或过长）")
             return LearnResult(learned: false, from: "", to: "", message: "")
         }
@@ -218,7 +221,7 @@ final class CorrectionLearningEngine {
         // we ultimately refuse to promote the diff into a rule — the audit log
         // is more useful with the full event stream.
         journal.appendCorrection(CorrectionRecord(
-            injectedText: originalText, correctedText: correctedText,
+            injectedText: displayedText, correctedText: correctedText,
             diffFrom: pair.from, diffTo: pair.to, bundleID: bundleID
         ))
         journal.bump(capturedDelta: 1)
@@ -233,6 +236,12 @@ final class CorrectionLearningEngine {
             journal.log("REVERT  撤销已学规则 \"\(stale.from)\" → \"\(stale.to)\"（用户反向编辑）")
             return LearnResult(learned: false, from: pair.from, to: pair.to,
                                message: "已撤销之前学的：\(stale.from) → \(stale.to)")
+        }
+
+        // The wrong word must come from the ASR itself, not from LLM polish or a rule.
+        guard rawText.contains(pair.from) else {
+            journal.log("SKIP    \"\(pair.from)\" 不在 ASR 原文里（后处理产物），不学")
+            return LearnResult(learned: false, from: pair.from, to: pair.to, message: "")
         }
 
         // Refuse to learn when the changed span is just a common spoken word /

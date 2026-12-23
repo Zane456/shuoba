@@ -39,6 +39,11 @@ final class AppConfig: ObservableObject {
     @Published var preserveClipboard: Bool {
         didSet { scheduleSave() }
     }
+    /// Record from the Mac's own mic while a Bluetooth headset is the system input.
+    /// Read by `AudioEngineController.builtInMicOverride` straight from UserDefaults.
+    @Published var builtInMicWithHeadset: Bool {
+        didSet { scheduleSave() }
+    }
     /// 渐进上屏模式("ASRTypeWriter")。开启后:
     /// (A) 浮窗只显示波形,不预览识别文字;
     /// (B) 目标 app 内按打字机节奏逐字键入(CGEventKeyboardSetUnicodeString)。
@@ -175,6 +180,7 @@ final class AppConfig: ObservableObject {
     static let defaultRemoveFillers = true
     static let defaultSpaceReposition = true
     static let defaultPreserveClipboard = true
+    static let defaultBuiltInMicWithHeadset = true
     static let defaultTypewriterMode = false
     static let defaultTrailingPunctuation = true
     static let defaultHotwordSnapping = true
@@ -234,6 +240,7 @@ final class AppConfig: ObservableObject {
         self.spaceReposition = Self.load("spaceReposition", default: Self.defaultSpaceReposition)
         self.meetingSavePath = Self.load("meetingSavePath", default: Self.defaultMeetingSavePath)
         self.preserveClipboard = Self.load("preserveClipboard", default: Self.defaultPreserveClipboard)
+        self.builtInMicWithHeadset = Self.load("builtInMicWithHeadset", default: Self.defaultBuiltInMicWithHeadset)
         self.typewriterMode = Self.load("typewriterMode", default: Self.defaultTypewriterMode)
         self.trailingPunctuation = Self.load("trailingPunctuation", default: Self.defaultTrailingPunctuation)
         self.hotwordSnapping = Self.load("hotwordSnapping", default: Self.defaultHotwordSnapping)
@@ -340,6 +347,7 @@ final class AppConfig: ObservableObject {
         defaults.set(voiceInputLanguage, forKey: "voiceInputLanguage")
         defaults.set(meetingSavePath, forKey: "meetingSavePath")
         defaults.set(preserveClipboard, forKey: "preserveClipboard")
+        defaults.set(builtInMicWithHeadset, forKey: "builtInMicWithHeadset")
         defaults.set(typewriterMode, forKey: "typewriterMode")
         defaults.set(trailingPunctuation, forKey: "trailingPunctuation")
         defaults.set(hotwordSnapping, forKey: "hotwordSnapping")

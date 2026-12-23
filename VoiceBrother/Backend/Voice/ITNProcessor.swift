@@ -52,10 +52,10 @@ enum ITNProcessor {
             guard let scalar = next.unicodeScalars.first else { continue }
             let v = scalar.value
             guard (0x4E00...0x9FFF).contains(v) else { continue }
-            // Don't revert if preceded by digit or "." (part of a larger number)
+            // Don't revert inside a larger number, or a designator (L1的电流, M1芯片)
             if i > 0 {
                 let prev = chars[i - 1]
-                if prev.isNumber || prev == "." { continue }
+                if prev.isNumber || prev == "." || (prev.isASCII && prev.isLetter) { continue }
             }
             chars[i] = "一"
         }
@@ -104,6 +104,8 @@ enum ITNProcessor {
             let high = parseBelowYi(yiParts[0])
             let low = yiParts[1].isEmpty ? 0 : parseBelowYi(yiParts[1])
             guard let h = high, let l = low else { return nil }
+            // "三亿五" → 五 takes the 千万 place
+            if yiParts[1].count == 1 { return h * 100_000_000 + l * 10_000_000 }
             return h * 100_000_000 + l
         }
 
@@ -119,6 +121,8 @@ enum ITNProcessor {
             let high = parseBelowWan(wanParts[0])
             let low = wanParts[1].isEmpty ? 0 : parseBelowWan(wanParts[1])
             guard let h = high, let l = low else { return nil }
+            // "一万五" → 五 takes the 千 place (15000, not 10005)
+            if wanParts[1].count == 1 { return h * 10_000 + l * 1000 }
             return h * 10_000 + l
         }
 
@@ -138,32 +142,31 @@ enum ITNProcessor {
 
         for (i, ch) in chars.enumerated() {
             if let d = digitMap[ch] {
+                // Two digits in a row before a unit is an approximation
+                // ("三四十" = 30~40), not a number.
+                if current != 0 { return nil }
                 current = d
                 if d == 0 { zeroSinceLastUnit = true } // explicit 零 placeholder
             } else {
+                let unit: Int
                 switch ch {
-                case "十":
-                    // Handle implicit "一十" → "十五" means 15
-                    total += (current == 0 && i == 0 ? 1 : current) * 10
-                    current = 0
-                    hasUnit = true
-                    lastUnitValue = 10
-                    zeroSinceLastUnit = false
-                case "百":
-                    total += current * 100
-                    current = 0
-                    hasUnit = true
-                    lastUnitValue = 100
-                    zeroSinceLastUnit = false
-                case "千":
-                    total += current * 1000
-                    current = 0
-                    hasUnit = true
-                    lastUnitValue = 1000
-                    zeroSinceLastUnit = false
-                default:
-                    return nil // unexpected character
+                case "十": unit = 10
+                case "百": unit = 100
+                case "千": unit = 1000
+                default: return nil // unexpected character
                 }
+                // Units must descend: "五十千" is not a number (it's 五十 + 千瓦).
+                if hasUnit && unit >= lastUnitValue { return nil }
+                if current == 0 {
+                    // Only 十 may omit its digit: "十五", "一百零十五" no; "千万" no.
+                    guard unit == 10, i == 0 else { return nil }
+                    current = 1
+                }
+                total += current * unit
+                current = 0
+                hasUnit = true
+                lastUnitValue = unit
+                zeroSinceLastUnit = false
             }
         }
 
@@ -207,7 +210,7 @@ enum ITNProcessor {
         // Process in reverse to preserve indices
         for match in matches.reversed() {
             let intPart = nsText.substring(with: match.range(at: 1))
-            guard let intValue = parseChineseNumber(intPart) else { continue }
+            guard let intValue = intPart == "百" ? 100 : parseChineseNumber(intPart) else { continue }
 
             var replacement = "\(intValue)"
 
@@ -391,7 +394,7 @@ enum ITNProcessor {
         //   一元二次方程 二元一次方程（元+数字）、三元组 三元运算符 三元表达式
         //   一元方程 一元函数、元件 元素。真货币的"元"后面只跟标点/的/了/整/结尾，
         //   绝不跟这些字，所以排除它们对货币转换零损失。
-        let currencyPattern = "([零一二两三四五六七八九十百千万亿]+)(?:块钱|块([一二三四五六七八九])[毛角]?|元(?![零一二两三四五六七八九十组运表件素方函]))"
+        let currencyPattern = "([零一二两三四五六七八九十百千万亿]+)(?:块钱|块([一二三四五六七八九])(?:[毛角](?!形|度|落|色))?钱?(?=$|[^\\u4e00-\\u9fff]|[的了吧吗呢左上])|元(?![零一二两三四五六七八九十组运表件素方函锂正材前电聚]))"
         if let regex = try? NSRegularExpression(pattern: currencyPattern) {
             let nsText = result as NSString
             let matches = regex.matches(in: result, range: NSRange(location: 0, length: nsText.length))
@@ -422,7 +425,7 @@ enum ITNProcessor {
     private static func convertPhoneNumbers(_ text: String) -> String {
         // Step 1: Pure Chinese digit sequences (3+ chars)
         let digitChars = "零〇一幺二三四五六七八九"
-        let purePattern = "([\(digitChars)]{3,})"
+        let purePattern = "([\(digitChars)]{3,}+)(?![十百千])"
         if let regex = try? NSRegularExpression(pattern: purePattern) {
             var nsText = text as NSString
             var result = text
@@ -437,7 +440,7 @@ enum ITNProcessor {
             // Step 2: Mixed sequences — Arabic digits interleaved with Chinese digits
             // Pattern: a sequence that contains both [0-9] and Chinese digit chars, total 3+ chars
             // e.g. "070幺54325幺七"
-            let mixedPattern = "([0-9零〇一幺二三四五六七八九]{3,})"
+            let mixedPattern = "([0-9零〇一幺二三四五六七八九]{3,}+)(?![十百千])"
             nsText = result as NSString
             if let mixedRegex = try? NSRegularExpression(pattern: mixedPattern) {
                 let mixedMatches = mixedRegex.matches(in: result, range: NSRange(location: 0, length: nsText.length))
@@ -474,20 +477,38 @@ enum ITNProcessor {
         var result = text
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
         for match in matches.reversed() {
-            let numStr = nsText.substring(with: match.range)
+            var range = match.range
+            var numStr = nsText.substring(with: range)
+            // "五十万一台": the trailing 一 is the article of "一台", not a digit.
+            let end = range.location + range.length
+            if numStr.range(of: "[百千万亿][一两]$", options: .regularExpression) != nil, end < nsText.length,
+               nsText.substring(with: NSRange(location: end, length: 1)).range(of: "\\p{Han}", options: .regularExpression) != nil {
+                numStr.removeLast()
+                range.length -= 1
+            }
             // Only convert if it contains a unit character (十百千万亿) — avoids converting
             // bare digit sequences that should have been handled by phone number pattern
             let hasUnit = numStr.contains(where: { "十百千万亿".contains($0) })
-            guard hasUnit, let value = parseChineseNumber(numStr) else { continue }
+            guard hasUnit else { continue }
+            // "五十千瓦": the 千 belongs to the measurement unit — keep it.
+            let unitPrefix: String
+            let value: Int
+            if let v = parseChineseNumber(numStr) {
+                (value, unitPrefix) = (v, "")
+            } else if numStr.hasSuffix("千"), let v = parseChineseNumber(String(numStr.dropLast())) {
+                (value, unitPrefix) = (v, "千")
+            } else {
+                continue
+            }
 
             // Skip ordinals: don't convert numbers preceded by "第"
-            let beforeIdx = match.range.location - 1
+            let beforeIdx = range.location - 1
             if beforeIdx >= 0 {
                 let charBefore = nsText.substring(with: NSRange(location: beforeIdx, length: 1))
                 if charBefore == "第" { continue }
             }
 
-            result = (result as NSString).replacingCharacters(in: match.range, with: "\(value)")
+            result = (result as NSString).replacingCharacters(in: range, with: "\(value)\(unitPrefix)")
         }
 
         return result
@@ -522,7 +543,7 @@ enum ITNProcessor {
         result = result.replacingOccurrences(of: "小于", with: "<")
 
         // "等于" — only convert when NOT followed by question words (多少/什么/几/哪/谁/怎)
-        result = replacePattern(result, pattern: "等于(?![多少什么几哪谁怎])", with: "=")
+        result = replacePattern(result, pattern: "(?<!相当)等于(?![多少什么几哪谁怎说是])", with: "=")
 
         // Arithmetic operators
         result = result.replacingOccurrences(of: "乘以", with: "×")
@@ -555,7 +576,7 @@ enum ITNProcessor {
         // 排除 米/千米... 面积单位，并排除 根/体（平方根、立方体）这类把"平方/立方"
         // 当词头的复合词——否则"平方根"→"²根"、"立方体"→"³体"。和/差 是歧义字
         // （"A的平方和B的平方"的和=and），不排除以免假阳性。
-        result = replacePattern(result, pattern: "(?:的)?平方(?!米|千米|公里|厘米|分米|毫米|根|体)", with: "²")
+        result = replacePattern(result, pattern: "(?:的)?平方(?!米|千米|公里|厘米|分米|毫米|根|体|和|差)", with: "²")
         // "立方" → "³" — same optional "的"
         result = replacePattern(result, pattern: "(?:的)?立方(?!米|千米|公里|厘米|分米|毫米|根|体)", with: "³")
 
@@ -616,6 +637,8 @@ enum ITNProcessor {
                 let adjacentAfter = afterIdx < nsStr.length && mathSymbols.contains(Character(nsStr.substring(with: NSRange(location: afterIdx, length: 1))))
 
                 guard adjacentBefore || adjacentAfter else { continue }
+                // "大于零点九": leave the decimal whole for convertDecimals
+                if afterIdx < nsStr.length, nsStr.substring(with: NSRange(location: afterIdx, length: 1)) == "点" { continue }
 
                 // Try to parse and convert
                 if let value = parseChineseNumber(numStr) {

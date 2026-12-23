@@ -11,9 +11,9 @@ import AppKit
 struct WindowCornerRadius: ViewModifier {
     let radius: CGFloat
 
-    /// Codex content width. The window is normalized to this once per launch.
-    private static let targetWidth: CGFloat = 672
-    private static var didNormalizeWidth = false
+    /// Width the sidebar layout is designed for.
+    private static let defaultWidth: CGFloat = 880
+    private static let widenedKey = "didWidenForSidebarLayout"
 
     func body(content: Content) -> some View {
         content.background(WindowAccessor { window in
@@ -34,16 +34,15 @@ struct WindowCornerRadius: ViewModifier {
         window.standardWindowButton(.zoomButton)?.isHidden = true
         window.standardWindowButton(.miniaturizeButton)?.isHidden = true
 
-        // Narrow the window to the Codex content width once per launch (a
-        // persisted frame can otherwise restore an over-wide window). Left
-        // edge stays put; the user can still widen it within the session.
-        if !Self.didNormalizeWidth {
-            Self.didNormalizeWidth = true
-            if window.frame.width - Self.targetWidth > 1 {
-                var f = window.frame
-                f.size.width = Self.targetWidth
-                window.setFrame(f, display: true)
-            }
+        // One-time: windows saved by the older 672pt layout are too narrow for the
+        // sidebar. After that the user's own size is kept.
+        if !UserDefaults.standard.bool(forKey: Self.widenedKey) {
+            UserDefaults.standard.set(true, forKey: Self.widenedKey)
+            let screen = (window.screen ?? NSScreen.main)?.visibleFrame ?? window.frame
+            var f = window.frame
+            f.size.width = min(max(f.width, Self.defaultWidth), screen.width)
+            f.origin.x = max(screen.minX, min(f.minX, screen.maxX - f.width))
+            window.setFrame(f, display: true)
         }
 
         // Round the contentView's layer with continuous (Apple) curve.

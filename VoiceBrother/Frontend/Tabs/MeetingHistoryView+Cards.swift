@@ -1,22 +1,20 @@
 import SwiftUI
 
 extension MeetingHistoryView {
-    func statItem(icon: String, label: String, value: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 12)).foregroundColor(theme.accentSecondary)
-            Text(label).font(.system(size: 12)).foregroundColor(theme.textSecondary)
-            Text(value).font(.system(size: 13, weight: .medium)).foregroundColor(theme.textPrimary)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(theme.surfaceBackground)
-        .cornerRadius(8)
-    }
-
     func dateSectionView(_ group: DateGroup, files: [MarkdownFile]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(group.title).font(.system(size: 13, weight: .semibold))
-                .foregroundColor(theme.textSecondary).padding(.leading, 4)
-            ForEach(files) { file in fileCard(file) }
+        SettingsGroup(title: group.title) {
+            ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
+                if index > 0 { RowDivider() }
+                MeetingFileRow(
+                    file: file,
+                    date: formatDate(file.modifiedDate),
+                    size: formatFileSize(file.fileSize),
+                    processingText: isProcessing(file) ? processingBadgeText : nil
+                ) {
+                    deleteTarget = file
+                    showDeleteConfirm = true
+                }
+            }
         }
     }
 
@@ -44,96 +42,87 @@ extension MeetingHistoryView {
         }
     }
 
-    private var processingBadge: some View {
-        HStack(spacing: 4) {
-            ProgressView()
-                .controlSize(.mini)
-                .tint(theme.accent)
-            Text(processingBadgeText)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundColor(theme.accent)
+    @ViewBuilder var emptyState: some View {
+        if searchText.isEmpty {
+            EmptyHint(icon: "record.circle", title: "暂无录音记录",
+                      detail: "同时长按左右 ⌘ 开始录音，结束后自动保存文字")
+        } else {
+            EmptyHint(icon: "magnifyingglass", title: "未找到「\(searchText)」")
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(Capsule().fill(theme.accent.opacity(0.12)))
     }
+}
 
-    private func fileCard(_ file: MarkdownFile) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Image(systemName: "doc.text").font(.system(size: 13)).foregroundColor(theme.accentSecondary)
-                Text(file.name).font(.system(size: 13, weight: .medium))
-                    .foregroundColor(theme.textPrimary).lineLimit(1)
-                if isProcessing(file) {
-                    processingBadge
+/// One saved transcript. Clicking the row opens the document.
+private struct MeetingFileRow: View {
+    @EnvironmentObject private var theme: ThemeManager
+    @State private var isHovering = false
+    let file: MeetingHistoryView.MarkdownFile
+    let date: String
+    let size: String
+    let processingText: String?
+    let onDelete: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(file.title).font(.vbBodyStrong).foregroundColor(theme.textPrimary).lineLimit(1)
+                    Text(file.isSummary ? "摘要" : "原文").font(.vbSmall).foregroundColor(theme.textTertiary)
+                    if let processingText {
+                        ProgressView().controlSize(.mini)
+                        Text(processingText).font(.vbSmall).foregroundColor(theme.accent)
+                    }
                 }
-                Spacer()
-                Text(formatDate(file.modifiedDate)).font(.system(size: 11)).foregroundColor(theme.textTertiary)
-                Text(formatFileSize(file.fileSize)).font(.system(size: 11)).foregroundColor(theme.textTertiary)
+                if !file.preview.isEmpty {
+                    Text(file.preview).font(.vbCaption).foregroundColor(theme.textSecondary).lineLimit(2)
+                }
             }
-            if !file.preview.isEmpty {
-                Text(file.preview).font(.system(size: 12))
-                    .foregroundColor(theme.textSecondary).lineLimit(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            HStack(spacing: 12) {
-                Spacer()
-                Button { NSWorkspace.shared.open(file.url) } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "eye").font(.system(size: 11))
-                        Text("打开文档").font(.system(size: 11))
-                    }.foregroundColor(theme.accentSecondary)
-                }.buttonStyle(.plain)
-
-                Button { NSWorkspace.shared.activateFileViewerSelecting([file.url]) } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "folder").font(.system(size: 11))
-                        Text("在 Finder 中显示").font(.system(size: 11))
-                    }.foregroundColor(theme.accentSecondary)
-                }.buttonStyle(.plain)
-
-                Button { deleteTarget = file; showDeleteConfirm = true } label: {
-                    Image(systemName: "trash").font(.system(size: 11)).foregroundColor(theme.destructive)
-                }.buttonStyle(.plain)
-            }
-        }
-        .padding(14)
-        .glassCard()
-    }
-
-    var emptyState: some View {
-        VStack(spacing: 16) {
-            ZStack {
-                Circle()
-                    .fill(theme.accentSecondary.opacity(0.08))
-                    .frame(width: 96, height: 96)
-                Image(systemName: "person.2.wave.2")
-                    .font(.system(size: 38, weight: .light))
-                    .foregroundColor(theme.accentSecondary.opacity(0.7))
-            }
-            VStack(spacing: 6) {
-                Text("还没有录音记录")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(theme.textPrimary)
-                Text("同时按住左右 ⌘ 0.5 秒开始录制\n结束后将自动保存为 Markdown")
-                    .font(.system(size: 12))
+            Spacer(minLength: 0)
+            ZStack(alignment: .trailing) {
+                Text(date)
+                    .font(.vbCaption.monospacedDigit())
                     .foregroundColor(theme.textTertiary)
-                    .multilineTextAlignment(.center)
+                    .opacity(isHovering ? 0 : 1)
+                    .help(size)
+                HStack(spacing: 4) {
+                    icon("folder", "在 Finder 中显示", reveal)
+                    icon("trash", "删除", onDelete)
+                }
+                .opacity(isHovering ? 1 : 0)
+                .allowsHitTesting(isHovering)
             }
+            .frame(height: 18)
         }
-        .padding(36)
-        .frame(maxWidth: 360)
-        .glassCard(cornerRadius: 16)
-        .frame(maxWidth: .infinity).padding(.vertical, 24)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(isHovering ? theme.rowHover : .clear)
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
+        .onTapGesture(perform: open)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, open)
+        .help("打开文档")
+        .contextMenu {
+            Button("打开文档", action: open)
+            Button("在 Finder 中显示", action: reveal)
+            Button("删除", role: .destructive, action: onDelete)
+        }
     }
 
-    var noSearchResults: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "magnifyingglass").font(.system(size: 28, weight: .light)).foregroundColor(theme.textTertiary)
-            Text("无匹配结果").font(.system(size: 14, weight: .medium)).foregroundColor(theme.textPrimary)
+    private func open() { NSWorkspace.shared.open(file.url) }
+    private func reveal() { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
+
+    private func icon(_ name: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.system(size: 12))
+                .foregroundColor(theme.textSecondary)
+                .frame(width: 26, height: 24)
+                .contentShape(Rectangle())
         }
-        .padding(28)
-        .glassCard(cornerRadius: 14)
-        .frame(maxWidth: .infinity).padding(.vertical, 24)
+        .buttonStyle(PressStyle())
+        .help(label)
+        .accessibilityLabel(label)
     }
 }

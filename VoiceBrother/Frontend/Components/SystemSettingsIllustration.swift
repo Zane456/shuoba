@@ -60,16 +60,16 @@ struct SystemSettingsIllustration: View {
                     Image(systemName: "app.fill")
                         .font(.system(size: 10))
                         .foregroundColor(theme.accentSecondary)
-                    Text("Voice Brother")
+                    Text("说吧")
                         .font(.system(size: 11))
                         .foregroundColor(theme.textPrimary)
 
                     Spacer()
 
-                    // The toggle to flip — drawn as on (green).
+                    // The toggle to flip — drawn as on.
                     ZStack(alignment: .trailing) {
                         Capsule()
-                            .fill(Color.green.opacity(0.85))
+                            .fill(theme.accent)
                             .frame(width: 22, height: 13)
                         Circle()
                             .fill(Color.white)

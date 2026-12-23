@@ -4,7 +4,7 @@ import Foundation
 /// 豆包输入法 `[ASR][Lifecycle]` log channel.
 ///
 /// Every voice or meeting session gets a UUID; every state transition writes
-/// one JSON line to `/tmp/vb_asr_events.log`. When debugging glitches like
+/// one JSON line to `~/Library/Logs/VoiceBrother/asr_events.log`. When debugging glitches like
 /// "press-to-talk start delay" or "panel stuck visible", `tail -f` + `jq` shows
 /// exactly which step stalled.
 ///
@@ -79,7 +79,7 @@ final class ASRLogger {
         case meeting
     }
 
-    private let path = "/tmp/vb_asr_events.log"
+    private let path = DebugLog.directory + "/asr_events.log"
     private let maxSize: UInt64 = 1_048_576   // 1 MB per file
     private let maxRotations = 5              // .log + .log.1..4
     private let queue = DispatchQueue(label: "com.voicebrother.asrlogger", qos: .utility)

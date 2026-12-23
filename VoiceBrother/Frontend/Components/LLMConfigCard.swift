@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Unified AI 大模型 API config card, shown in the 通用 settings page.
+/// Unified AI 大模型 API config card, shown on the 设置 page.
 /// Voice input and meeting summary share one provider / API Key / Base URL;
 /// each keeps its own model field. The on/off switches stay on the 语音
 /// and 会议 pages — this card is config only, no enable toggle.
@@ -29,22 +29,9 @@ struct LLMConfigCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "AI 大模型")
-
+        SettingsGroup(title: "AI 服务") {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 6) {
-                    Image(systemName: "brain")
-                        .font(.system(size: 13))
-                        .foregroundColor(theme.accentSecondary)
-                    Text("API 配置")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundColor(theme.textPrimary)
-                    Spacer()
-                    CodexBadge(text: "云端", variant: .cloud)
-                }
-
-                configRow(label: "提供商") {
+                FieldRow(label: "提供商") {
                     Picker("", selection: $configManager.llmProvider) {
                         ForEach(LLMProvider.allCases.filter { $0 != LLMProvider.none }) { provider in
                             Text(provider.displayName).tag(provider.rawValue)
@@ -52,6 +39,7 @@ struct LLMConfigCard: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
+                    .fixedSize()
                     .onChange(of: configManager.llmProvider) { _, newProvider in
                         testState = .idle
                         if let provider = LLMProvider(rawValue: newProvider), provider != LLMProvider.none {
@@ -69,34 +57,28 @@ struct LLMConfigCard: View {
 
                 if let provider = selectedLLM {
                     if provider.requiresAPIKey {
-                        configRow(label: "API Key") {
+                        FieldRow(label: "API Key") {
                             SecureField("输入 API Key", text: credentialBinding(provider: provider.rawValue, keyPath: \.apiKey))
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 13))
+                                .fieldStyle()
                         }
                     }
 
-                    configRow(label: "Base URL") {
-                        TextField("API 地址", text: credentialBinding(provider: provider.rawValue, keyPath: \.baseURL))
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 13))
+                    FieldRow(label: "API 地址") {
+                        TextField("https://…", text: credentialBinding(provider: provider.rawValue, keyPath: \.baseURL))
+                            .fieldStyle()
                     }
 
-                    Divider().padding(.vertical, 2)
-
-                    configRow(label: "语音润色模型") {
+                    FieldRow(label: "润色模型") {
                         TextField("官方模型 ID，如 glm-5-turbo", text: credentialBinding(provider: provider.rawValue, keyPath: \.model))
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 13))
+                            .fieldStyle()
                     }
 
-                    configRow(label: "声音录制模型") {
-                        TextField("留空则与语音润色模型相同", text: credentialBinding(provider: provider.rawValue, keyPath: \.meetingModel))
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 13))
+                    FieldRow(label: "摘要模型") {
+                        TextField("留空则和润色模型相同", text: credentialBinding(provider: provider.rawValue, keyPath: \.meetingModel))
+                            .fieldStyle()
                     }
 
-                    configRow(label: "连接测试") {
+                    FieldRow(label: "连接测试") {
                         HStack(spacing: 8) {
                             Button {
                                 runConnectionTest(provider: provider)
@@ -109,9 +91,9 @@ struct LLMConfigCard: View {
                                     }
                                     Text(isTesting ? "测试中…" : "测试连接")
                                 }
-                                .font(.system(size: 12))
+                                .font(.vbCaption)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressStyle())
                             .foregroundColor(theme.accent)
                             .disabled(isTesting)
 
@@ -120,35 +102,12 @@ struct LLMConfigCard: View {
                         }
                     }
                 }
-
-                HStack(spacing: 4) {
-                    Image(systemName: "link")
-                        .font(.system(size: 10))
-                    Text("语音输入与声音录制共用此配置，在「语音」「声音录制」页分别开启")
-                        .font(.system(size: 11))
-                }
-                .foregroundColor(theme.textTertiary)
             }
             .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassCard()
         }
     }
 
     // MARK: - Helpers
-
-    private func configRow<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 8) {
-            Text(label)
-                .font(.system(size: 13))
-                .foregroundColor(theme.textSecondary)
-                .fixedSize()
-                .frame(width: 84, alignment: .trailing)
-
-            content()
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
 
     private func credentialBinding(
         provider: String,
@@ -176,11 +135,11 @@ struct LLMConfigCard: View {
             EmptyView()
         case .success(let msg):
             Label(msg, systemImage: "checkmark.circle.fill")
-                .font(.system(size: 12))
+                .font(.vbCaption)
                 .foregroundColor(theme.statusOK)
         case .failure(let msg):
             Label(msg, systemImage: "xmark.circle.fill")
-                .font(.system(size: 12))
+                .font(.vbCaption)
                 .foregroundColor(theme.statusFail)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -211,6 +170,8 @@ struct LLMConfigCard: View {
                         systemPrompt: "你是连接测试助手，收到消息后只回复 ok。",
                         userMessage: "ping"
                     )
+                } catch LLMError.truncated {
+                    continue  // 32-token cap hit: the model answered, the connection works
                 } catch {
                     testState = .failure("\(test.label)失败：\(Self.shortError(error))")
                     return
@@ -236,7 +197,7 @@ struct LLMConfigCard: View {
             ("语音润色", resolvedVoiceModel)
         ]
         if !meetingModel.isEmpty, meetingModel != resolvedVoiceModel {
-            targets.append(("声音录制", meetingModel))
+            targets.append(("录音摘要", meetingModel))
         }
         return targets
     }

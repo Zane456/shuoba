@@ -115,7 +115,7 @@ struct HotwordSnapper {
                 let spanLo = tokens[t].lowerBound
                 let spanHi = tokens[end - 1].upperBound
                 let span = String(chars[spanLo..<spanHi])
-                if let official = candidate(for: span) {
+                if !Self.endsWithCount(chars, span: spanLo..<spanHi), let official = candidate(for: span) {
                     out += String(chars[cursor..<spanLo])     // 窗口前的分隔符原样输出
                     out += official
                     hits.append(official)
@@ -130,6 +130,13 @@ struct HotwordSnapper {
         }
         out += String(chars[cursor..<hi])
         return (out, hits)
+    }
+
+    /// 片段以数字结尾、后面紧跟量词："Qwen 4个模型" 的 4 是数量，不是型号。
+    private static func endsWithCount(_ chars: [Character], span: Range<Int>) -> Bool {
+        let last = chars[span.upperBound - 1]
+        guard last.isNumber || PhoneticNormalize.isCJKDigit(last), span.upperBound < chars.count else { return false }
+        return "个次台只条张份块种位名件版代款组项步章页行遍轮层级倍点分秒年月日号天".contains(chars[span.upperBound])
     }
 
     /// 窗口 `[t, end)` 是否没有把「单字符 token 连续段」拦腰截断。
@@ -166,7 +173,9 @@ struct HotwordSnapper {
     /// run 的粘合字符：空白，或 ASCII 标点。
     /// 全角标点（`？`、`。`）不算——它们是 run 的边界。
     private static func isRunGlue(_ ch: Character) -> Bool {
-        ch.isWhitespace || (ch.isASCII && (ch.isPunctuation || ch.isSymbol))
+        // 句读是边界："I like Qwen, 4 times" 不能粘成 Qwen4。
+        if ",;:!?".contains(ch) { return false }
+        return ch.isWhitespace || (ch.isASCII && (ch.isPunctuation || ch.isSymbol))
     }
 
     /// 从 `lo`（必为 core）出发，返回 run 的开区间右端。run 以 core 字符结尾，

@@ -58,6 +58,8 @@ final class MeetingScreenRecorder: NSObject, @unchecked Sendable {
             do {
                 try? FileManager.default.removeItem(at: self.outputURL)
                 let writer = try AVAssetWriter(outputURL: self.outputURL, fileType: .mov)
+                // Without fragments a killed process leaves an unplayable file.
+                writer.movieFragmentInterval = CMTime(value: 10, timescale: 1)
 
                 let videoSettings: [String: Any] = [
                     AVVideoCodecKey: AVVideoCodecType.h264,
