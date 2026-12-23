@@ -41,6 +41,10 @@ final class MeetingTranscriptWriter {
     /// (e.g. user toggled recording then walked away from the mic).
     var transcribedSegmentCount: Int = 0
 
+    /// Called at most once per meeting, when the WAV or markdown can't be written.
+    var onWriteFailure: (() -> Void)?
+    private var writeFailureReported = false
+
     // MARK: - Soft-merge state for appendSegment
     //
     // Rather than emit one timestamped line per VAD segment (which produces
@@ -81,6 +85,7 @@ final class MeetingTranscriptWriter {
         lastSegmentEndTime = nil
         currentParagraphStartTime = nil
         lastSegmentText = ""
+        writeFailureReported = false
 
         // Open the raw-audio WAV file alongside the markdown. Int16 LPCM at
         // 16 kHz mono — the same rate ASR works at, so we skip re-resampling.
@@ -100,6 +105,7 @@ final class MeetingTranscriptWriter {
             NSLog("%@", "[MeetingService] Failed to open audio WAV for writing: \(error)")
             audioFile = nil
             audioFilePath = nil
+            reportWriteFailure()
         }
 
         let dateFormatter = DateFormatter()
@@ -252,6 +258,7 @@ final class MeetingTranscriptWriter {
         } catch {
             NSLog("%@", "[MeetingService] Audio WAV write failed: \(error) — dropping future samples")
             self.audioFile = nil
+            reportWriteFailure()
         }
     }
 
@@ -259,15 +266,27 @@ final class MeetingTranscriptWriter {
         guard let path = markdownFilePath else { return }
         guard let data = content.data(using: .utf8) else { return }
 
-        if FileManager.default.fileExists(atPath: path) {
-            if let handle = try? FileHandle(forWritingTo: URL(fileURLWithPath: path)) {
-                handle.seekToEndOfFile()
-                handle.write(data)
-                handle.closeFile()
+        // The throwing APIs: the older write(_:) raises an ObjC exception on a
+        // full disk, which crashes the app.
+        do {
+            if FileManager.default.fileExists(atPath: path) {
+                let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: data)
+            } else {
+                try data.write(to: URL(fileURLWithPath: path))
             }
-        } else {
-            try? data.write(to: URL(fileURLWithPath: path))
+        } catch {
+            NSLog("%@", "[MeetingService] Transcript write failed: \(error)")
+            reportWriteFailure()
         }
+    }
+
+    private func reportWriteFailure() {
+        guard !writeFailureReported else { return }
+        writeFailureReported = true
+        onWriteFailure?()
     }
 }
 

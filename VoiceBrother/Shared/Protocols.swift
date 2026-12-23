@@ -84,4 +84,10 @@ protocol ASREngineProtocol: AnyObject {
     /// falls back to its server-side default.
     func transcribe(audio: [Float], sampleRate: Int, language: String?, context: String?) -> String
     func unload()
+    /// Why the last call returned nothing or only part of the speech, for the user.
+    var lastError: String? { get }
+}
+
+extension ASREngineProtocol {
+    var lastError: String? { nil }
 }

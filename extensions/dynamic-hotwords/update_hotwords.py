@@ -71,6 +71,11 @@ STATE_DIR = SCRIPT_DIR / "state"
 HOTWORD_HITS_FILE = HOME / "Library/Application Support/VoiceBrother/learning/hotword_hits.json"
 # 热词吸附器的命中账本（LearningJournal 写入），本脚本只读、用于「吸附器有没有在干活」报告
 SNAPPER_HITS_FILE = HOME / "Library/Application Support/VoiceBrother/learning/snapper_hits.json"
+# app 端记录的「用户撤销过的已学规则」，本脚本只读、合并时过滤
+REJECTED_FILE = HOME / "Library/Application Support/VoiceBrother/learning/rejected_rules.json"
+# app 生成摘要期间存在的标记文件；超过 30 分钟视为残留
+SUMMARY_MARKER = HOME / "Library/Application Support/VoiceBrother/summarizing"
+SUMMARY_MARKER_MAX_AGE = 30 * 60
 # cc-prompt-log hook 写入的「用户确切提交文本 + UTC 时刻」，锚定对齐的左半边
 PROMPT_SUBMISSIONS_FILE = HOME / "Library/Application Support/VoiceBrother/learning/prompt_submissions.jsonl"
 # 北极星指标：每天 ASR 转写 vs 用户最终输入的字符级编辑率，跨运行累积
@@ -927,8 +932,30 @@ def read_current_hotwords() -> list:
     return _read_json_default('hotwords')
 
 
+def summary_in_progress() -> bool:
+    """app 在生成摘要——此时停 app 摘要就丢了。app 没在跑时标记是残留。"""
+    try:
+        age = time.time() - SUMMARY_MARKER.stat().st_mtime
+    except OSError:
+        return False
+    return age < SUMMARY_MARKER_MAX_AGE and is_app_running()
+
+
+def load_rejected_rules() -> set:
+    """用户撤销过的 (from, to)。文件不存在＝空集。"""
+    try:
+        return {(r['from'], r['to']) for r in json.loads(REJECTED_FILE.read_text(encoding='utf-8'))}
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError, KeyError, TypeError):
+        log("WARN: rejected_rules.json 读不了，本次不过滤")
+        return set()
+
+
 def recording_in_progress() -> bool:
-    """会议录制中或离线重转写中——此时停 app 会截断录音。"""
+    """会议录制中、生成摘要中或离线重转写中——此时停 app 会丢内容。"""
+    if summary_in_progress():
+        return True
     if subprocess.run(['pgrep', '-f', 'VoiceBrother --retranscribe'], capture_output=True).returncode == 0:
         return True
     folder = Path(read_app_defaults().get('meetingSavePath') or '/nonexistent')
@@ -1303,8 +1330,12 @@ def run(dry_run: bool = False, no_restart: bool = False, no_glm: bool = False):
     manual_rules = [r for r in current_rules if r.get('source') != 'learned']
     # 去重：如果 (from, to) 已存在于 manual 集合，跳过
     manual_pairs = {(r.get('from',''), r.get('to','')) for r in manual_rules}
+    rejected = load_rejected_rules()
     learned_payload = []
     for (w, r), _ in learned_top:
+        if (w, r) in rejected:
+            log(f"  skip learned '{w}'→'{r}' — 用户撤销过")
+            continue
         if (w, r) in manual_pairs:
             log(f"  skip learned '{w}'→'{r}' — already in manual rules")
             continue
@@ -1327,7 +1358,7 @@ def run(dry_run: bool = False, no_restart: bool = False, no_glm: bool = False):
         log("热词和规则都没变，不写入、不重启")
         return
     if recording_in_progress():
-        log("正在录会议或重转写，今晚跳过写入")
+        log("正在录会议、生成摘要或重转写，今晚跳过写入")
         return
 
     # CRITICAL: stop the app BEFORE writing UserDefaults — any later AppConfig.save()

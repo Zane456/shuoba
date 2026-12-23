@@ -195,6 +195,27 @@ enum ITNProcessor {
         String(n)
     }
 
+    // MARK: - "点" that is not a number
+
+    /// "这两点", "第一点", "有一点", "快一点": 点 means "point" or "a bit" there, not
+    /// an o'clock or a decimal point. A 点 right before means a dotted chain (IP).
+    private static func isWordDian(_ text: NSString, numberAt location: Int, number: String) -> Bool {
+        guard location > 0 else { return false }
+        let before = text.substring(with: NSRange(location: location - 1, length: 1))
+        if "第这那哪点".contains(before) { return true }
+        return (number == "一" || number == "两") && "差有多少快好大小慢早晚高低".contains(before)
+    }
+
+    /// The character after `range`, or "" at the end.
+    private static func character(after range: NSRange, in text: NSString) -> String {
+        let end = range.location + range.length
+        return end < text.length ? text.substring(with: NSRange(location: end, length: 1)) : ""
+    }
+
+    private static func isOne(of set: String, _ s: String) -> Bool {
+        !s.isEmpty && set.contains(s)
+    }
+
     // MARK: - Percentages
 
     /// "百分之十五" → "15%", "百分之三十点五" → "30.5%"
@@ -301,7 +322,7 @@ enum ITNProcessor {
         // Group 6: 半
         // Group 7: 整
         let timePattern = "((?:上午|下午|早上|晚上|中午|凌晨)?)([一二三四五六七八九十两]+)点" +
-                          "(?:(过)?([零一二三四五六七八九十两]+)(分)?|(半)|(整))?"
+                          "(?:(过)?([零一二三四五六七八九十两]+)(分)?|(半)|(整)(?=$|[^\\u4e00-\\u9fff]|[了开到的见吧呢啊左出就去来]))?"
         guard let regex = try? NSRegularExpression(pattern: timePattern) else { return text }
         let nsText = text as NSString
         var result = text
@@ -322,6 +343,12 @@ enum ITNProcessor {
                 continue
             }
 
+            let next = character(after: match.range, in: nsText)
+            if isWordDian(nsText, numberAt: match.range(at: 2).location, number: hourStr) { continue }
+            // "三点半径", "两点半天"; "早上一点都不想起"
+            if match.range(at: 6).location != NSNotFound, isOne(of: "信径球天导价数路途", next) { continue }
+            if !hasMinuteInfo, hourStr == "一", isOne(of: "也都儿", next) { continue }
+
             var minute = 0
 
             if match.range(at: 6).location != NSNotFound {
@@ -332,12 +359,25 @@ enum ITNProcessor {
                 minute = 0
             } else if match.range(at: 4).location != NSNotFound {
                 let minStr = nsText.substring(with: match.range(at: 4))
-                guard let m = parseChineseNumber(minStr), (0...59).contains(m) else { continue }
+                // "零五分": the 零 is a placeholder, not part of the number
+                let digits = minStr.count > 1 && "零〇".contains(minStr.prefix(1)) ? String(minStr.dropFirst()) : minStr
+                guard let m = parseChineseNumber(digits), (0...59).contains(m) else { continue }
                 minute = m
 
                 let hasFen = match.range(at: 5).location != NSNotFound
                 let hasGuo = match.range(at: 3).location != NSNotFound
                 let startsWithZero = minStr.hasPrefix("零") || minStr.hasPrefix("〇")
+
+                // "版本二点零", "评分四点零" are decimals
+                if m == 0 && !hasFen { continue }
+                // "十分重要"
+                if m == 10 && hasFen && !hasPrefix && next.range(of: "\\p{Han}", options: .regularExpression) != nil
+                    && !"开到的出见左了钟集结".contains(next) { continue }
+                // "一刻", "一线", "三点五公里", "点一定", "三点五分钟"
+                if m <= 9 && !hasFen && !hasGuo && isOne(of: "公米个倍万亿元块度吨斤刻线", next) { continue }
+                if minStr.hasSuffix("一") && !hasFen && isOne(of: "定下些起样直般旦共滴", next) { continue }
+                if hasFen && !hasPrefix && next == "钟" { continue }
+                if next == "点" { continue }
 
                 // "三点五" (single-digit minute, no 分, no 过, no leading 零, no time prefix)
                 // → ambiguous, skip and let decimal converter handle it as 3.5
@@ -371,6 +411,10 @@ enum ITNProcessor {
             let decPart = nsText.substring(with: match.range(at: 2))
 
             guard let intValue = parseChineseNumber(intPart) else { continue }
+            let next = character(after: match.range, in: nsText)
+            if isWordDian(nsText, numberAt: match.range.location, number: intPart) { continue }
+            if next == "点" || isOne(of: "刻线", next) { continue }
+            if decPart.hasSuffix("一") && isOne(of: "定下些起样直般旦共滴", next) { continue }
             let decimals = decPart.compactMap { digitMap[$0] }.map(String.init).joined()
             guard !decimals.isEmpty else { continue }
 
@@ -394,7 +438,7 @@ enum ITNProcessor {
         //   一元二次方程 二元一次方程（元+数字）、三元组 三元运算符 三元表达式
         //   一元方程 一元函数、元件 元素。真货币的"元"后面只跟标点/的/了/整/结尾，
         //   绝不跟这些字，所以排除它们对货币转换零损失。
-        let currencyPattern = "([零一二两三四五六七八九十百千万亿]+)(?:块钱|块([一二三四五六七八九])(?:[毛角](?!形|度|落|色))?钱?(?=$|[^\\u4e00-\\u9fff]|[的了吧吗呢左上])|元(?![零一二两三四五六七八九十组运表件素方函锂正材前电聚]))"
+        let currencyPattern = "(?<![统唯单几数])([零一二两三四五六七八九十百千万亿]+)(?:块钱|块([一二三四五六七八九])(?:[毛角](?!形|度|落|色))?钱?(?=$|[^\\u4e00-\\u9fff]|[的了吧吗呢左上])|元(?![零一二两三四五六七八九十组运表件素方函锂正材前电聚数论凶复次老旦首宝]))"
         if let regex = try? NSRegularExpression(pattern: currencyPattern) {
             let nsText = result as NSString
             let matches = regex.matches(in: result, range: NSRange(location: 0, length: nsText.length))
@@ -490,6 +534,10 @@ enum ITNProcessor {
             // bare digit sequences that should have been handled by phone number pattern
             let hasUnit = numStr.contains(where: { "十百千万亿".contains($0) })
             guard hasUnit else { continue }
+            // "十万火急", "百万富翁", "几十亿", "二十几个" stay as words.
+            if numStr.allSatisfy({ "十百千万亿".contains($0) }) { continue }
+            if range.location > 0, "几数".contains(nsText.substring(with: NSRange(location: range.location - 1, length: 1))) { continue }
+            if character(after: range, in: nsText) == "几" { continue }
             // "五十千瓦": the 千 belongs to the measurement unit — keep it.
             let unitPrefix: String
             let value: Int
@@ -526,28 +574,20 @@ enum ITNProcessor {
         let hasMath = mathTriggers.contains(where: { result.contains($0) })
         guard hasMath else { return result }
 
-        // Comparison operators (longer patterns first)
-        // "约等于" → "≈"（工程高频）。必须在裸"等于"→"="之前，否则被切成"约="。
-        result = result.replacingOccurrences(of: "约等于", with: "≈")
-        // "正负" → "±"（公差/误差高频），仅当后跟数字时转，
-        // 避免误伤"纠正负面"/"修正负载"（正负 跨词边界）。
-        result = replacePattern(result, pattern: "正负(?=[0-9零一二两三四五六七八九十百千点])", with: "±")
-        result = result.replacingOccurrences(of: "大于等于", with: "≥")
-        result = result.replacingOccurrences(of: "小于等于", with: "≤")
-        result = result.replacingOccurrences(of: "不等于", with: "≠")
-        // "不大于"=≤、"不小于"=≥ — 必须在裸"大于"/"小于"之前，否则
-        // "电压不大于600V"会被切成"电压不>600V"这种垃圾。
-        result = result.replacingOccurrences(of: "不大于", with: "≤")
-        result = result.replacingOccurrences(of: "不小于", with: "≥")
-        result = result.replacingOccurrences(of: "大于", with: ">")
-        result = result.replacingOccurrences(of: "小于", with: "<")
-
-        // "等于" — only convert when NOT followed by question words (多少/什么/几/哪/谁/怎)
-        result = replacePattern(result, pattern: "(?<!相当)等于(?![多少什么几哪谁怎说是])", with: "=")
-
-        // Arithmetic operators
-        result = result.replacingOccurrences(of: "乘以", with: "×")
-        result = result.replacingOccurrences(of: "除以", with: "÷")
+        // Operators convert only between operands — the same words are everyday
+        // Chinese ("范围扩大于是…", "这等于浪费时间", "排除以上"). Longer first.
+        // "正负面" / "纠正负载" are not "±".
+        result = replacePattern(result, pattern: "正负(?=[0-9零点十百千]|[一二两三四五六七八九](?![面极方者号]))", with: "±")
+        for (word, symbol) in [("约等于", "≈"), ("大于等于", "≥"), ("小于等于", "≤"), ("不等于", "≠"),
+                               ("不大于", "≤"), ("不小于", "≥"), ("大于", ">"), ("小于", "<"),
+                               ("等于", "="), ("乘以", "×"), ("除以", "÷")] {
+            result = replacePattern(result, pattern: "(?<=\(leftOperand)\\s{0,2})\(word)(?=\\s{0,2}\(rightOperand))", with: symbol)
+            // A comparison may follow a noun ("功率因数大于零点九"), but then the
+            // right side has to be unmistakably a number.
+            if word.hasSuffix("大于") || word.hasSuffix("小于") {
+                result = replacePattern(result, pattern: "(?<![扩放重长胆缩庞巨强伟盛壮增加广宽远自妄尊老弱渺幼瘦矮])\(word)(?=\\s{0,2}\(clearNumber))", with: symbol)
+            }
+        }
         // "加"/"减" only between numbers — avoid corrupting words like "添加"/"减少"/"加一个"
         result = replacePattern(result, pattern: "(?<=[0-9零一二两三四五六七八九十百千万亿])\\s*加\\s*(?=[0-9零一二两三四五六七八九十百千万亿])", with: "+")
         result = replacePattern(result, pattern: "(?<=[0-9零一二两三四五六七八九十百千万亿])\\s*减\\s*(?=[0-9零一二两三四五六七八九十百千万亿])", with: "-")
@@ -558,8 +598,8 @@ enum ITNProcessor {
         // Fractions: "N分之M" → "M/N" (note the reversal)
         result = convertFractions(result)
 
-        // Square root: "根号X" → "√X"
-        result = result.replacingOccurrences(of: "根号", with: "√")
+        // Square root: "根号X" → "√X" (not "他根号称第一")
+        result = replacePattern(result, pattern: "根号(?=\\s{0,2}\(rightOperand))", with: "√")
 
         // Convert Chinese digits adjacent to math symbols to Arabic
         result = convertMathAdjacentDigits(result)
@@ -567,18 +607,24 @@ enum ITNProcessor {
         return result
     }
 
+    /// A letter variable such as x, R1 or Vout — not an English word.
+    private static let variable = "(?<![A-Za-z])[A-Za-z][A-Za-z0-9]{0,3}"
+    private static let leftOperand = "(?:[0-9%²³零一二两三四五六七八九十百千万亿)）]|平方|立方|次方|\(variable))"
+    private static let rightOperand = "(?:[0-9√±]|[A-Za-z][A-Za-z0-9]{0,3}(?![A-Za-z0-9])|百分之|负|根号|(?![一万][切起般些样直定旦致律同共]|千万别)[零一二两三四五六七八九十百千万亿])"
+    private static let clearNumber = "(?:[0-9]|百分之|[零一二两三四五六七八九十百千]+点[零一二三四五六七八九]|(?!万一|千万)[零一二两三四五六七八九十百千万亿]{2,})"
+
+    /// What a power applies to. A number needs "的" ("三平方" is an area), a
+    /// variable doesn't ("x平方").
+    private static let powerBase = "(?:(?<=[0-9零一二两三四五六七八九十百千万亿)）])的|(?<=(?<![A-Za-z])[A-Za-z][0-9]{0,2})的?)"
+
     /// Convert power expressions.
     private static func convertPowers(_ text: String) -> String {
         var result = text
 
-        // "平方" → "²" — "的" is optional (ASR often omits it)
-        // Negative lookahead: don't convert "平方米/千米/公里" (area units)
-        // 排除 米/千米... 面积单位，并排除 根/体（平方根、立方体）这类把"平方/立方"
-        // 当词头的复合词——否则"平方根"→"²根"、"立方体"→"³体"。和/差 是歧义字
-        // （"A的平方和B的平方"的和=and），不排除以免假阳性。
-        result = replacePattern(result, pattern: "(?:的)?平方(?!米|千米|公里|厘米|分米|毫米|根|体|和|差)", with: "²")
-        // "立方" → "³" — same optional "的"
-        result = replacePattern(result, pattern: "(?:的)?立方(?!米|千米|公里|厘米|分米|毫米|根|体)", with: "³")
+        // "平方" → "²", not before area units or words that merely start this way
+        // (平方根, 立方体, "x平方向"). 和/差 are ambiguous and left alone.
+        result = replacePattern(result, pattern: "\(powerBase)平方(?!米|千米|公里|厘米|分米|毫米|根|体|和|差|向|面|案|式)", with: "²")
+        result = replacePattern(result, pattern: "\(powerBase)立方(?!米|千米|公里|厘米|分米|毫米|根|体|向|面|案|式)", with: "³")
 
         // "N次方" — "的" is optional; convert known small exponents to superscript
         let superscripts: [String: String] = [
@@ -586,7 +632,7 @@ enum ITNProcessor {
             "五": "⁵", "六": "⁶", "七": "⁷", "八": "⁸", "九": "⁹",
         ]
 
-        let powerPattern = "(?:的)?([零一二三四五六七八九十百千]+)次方"
+        let powerPattern = "\(powerBase)([零一二三四五六七八九十百千]+)次方(?![程案向法面式言便])"
         if let regex = try? NSRegularExpression(pattern: powerPattern) {
             let nsText = result as NSString
             let matches = regex.matches(in: result, range: NSRange(location: 0, length: nsText.length))

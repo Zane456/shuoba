@@ -17,13 +17,7 @@ extension VoiceSettingsSection {
                 .onChange(of: configManager.triggerKey) { _, newValue in
                     guard newValue != previousTriggerKey else { return }
                     previousTriggerKey = newValue
-                    // Hot-reload silently — no user-visible "restart service" prompt.
-                    if asrModelLoaded {
-                        voiceService.stop()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                            voiceService.start()
-                        }
-                    }
+                    voiceService.startKeyboardListener()
                 }
             }
         }

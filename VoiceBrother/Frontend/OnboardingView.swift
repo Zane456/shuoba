@@ -255,7 +255,7 @@ struct OnboardingView: View {
             .labelsHidden()
             .pickerStyle(.menu)
             .fixedSize()
-            .onChange(of: configManager.triggerKey) { _, _ in voiceService.updateTriggerKey() }
+            .onChange(of: configManager.triggerKey) { _, _ in voiceService.startKeyboardListener() }
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.cardOverlayColor))
@@ -285,12 +285,7 @@ struct OnboardingView: View {
                     Text(testText.isEmpty ? "测试" : "设置完成")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(theme.textPrimary)
-                    (Text("按住 ")
-                        + Text(triggerName).font(.system(size: 12, weight: .bold)).foregroundColor(theme.textPrimary)
-                        + Text(" 说话，松开后文字显示在下方"))
-                        .font(.system(size: 12))
-                        .foregroundColor(theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    dictationStatus(triggerName)
                 }
                 Spacer()
             }
@@ -308,6 +303,41 @@ struct OnboardingView: View {
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.cardOverlayColor))
         .opacity(isCurrent ? 1.0 : 0.7)
+    }
+
+    /// How to try it once dictation is ready; until then, why the key does nothing.
+    @ViewBuilder private func dictationStatus(_ triggerName: String) -> some View {
+        switch voiceService.state {
+        case .ready, .recording, .transcribing:
+            (Text("按住 ")
+                + Text(triggerName).font(.system(size: 12, weight: .bold)).foregroundColor(theme.textPrimary)
+                + Text(" 说话，松开后文字显示在下方"))
+                .font(.system(size: 12))
+                .foregroundColor(theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        case .downloading, .loading:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(loadingText)
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundColor(theme.textSecondary)
+            }
+        case .error(let message):
+            ProblemNote(text: message)
+            LinkButton("重试") { voiceService.start() }
+        case .stopped:
+            Text(voiceService.state.displayText)
+                .font(.system(size: 12))
+                .foregroundColor(theme.textSecondary)
+            LinkButton("开启听写") { voiceService.start() }
+        }
+    }
+
+    private var loadingText: String {
+        guard voiceService.state == .downloading, let progress = voiceService.downloadProgress else {
+            return voiceService.state.displayText
+        }
+        return "\(voiceService.state.displayText) \(progress.percentageText)"
     }
 
     // MARK: - Footer helpers

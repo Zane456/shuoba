@@ -12,6 +12,7 @@ struct MeetingTab: View {
         SettingsPage(title: "录音") {
             VStack(spacing: 12) {
                 recordingControlCard
+                if meetingService.isSummarizing { summarizingCard }
                 if let err = meetingService.summaryError { summaryErrorCard(err) }
             }
             recordingOptions
@@ -24,7 +25,8 @@ struct MeetingTab: View {
     // MARK: - Main Recording Control
 
     private var recordingControlCard: some View {
-        let isWorking = meetingService.state.isBusy && !isRecording
+        let isPreparing = meetingService.state == .preparing
+        let isWorking = meetingService.state.isBusy && !isRecording && !isPreparing
 
         return HStack(spacing: 18) {
             Image(systemName: isRecording ? "stop.fill" : "record.circle")
@@ -59,7 +61,7 @@ struct MeetingTab: View {
             }
             Spacer(minLength: 12)
 
-            Button(isRecording ? "停止录音" : "开始录音") { meetingService.toggle() }
+            Button(isPreparing ? "取消" : isRecording ? "停止录音" : "开始录音") { meetingService.toggle() }
                 .buttonStyle(CodexPrimaryButtonStyle(minHeight: 36))
                 .disabled(isWorking)
                 .opacity(isWorking ? 0.5 : 1)
@@ -149,6 +151,18 @@ struct MeetingTab: View {
             configManager.meetingSavePath = url.path
             meetingService.savePath = url.path
         }
+    }
+
+    // MARK: - Summary
+
+    private var summarizingCard: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text("正在生成摘要").font(.vbBody).foregroundColor(theme.textSecondary)
+            Spacer()
+        }
+        .padding(16)
+        .glassCard()
     }
 
     // MARK: - Summary error

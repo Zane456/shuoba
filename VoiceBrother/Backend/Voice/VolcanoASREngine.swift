@@ -27,6 +27,7 @@ final class VolcanoASREngine: ASREngineProtocol {
     private let streamingLock = NSLock()
     /// Whether a streaming session is currently active.
     private(set) var isStreaming = false
+    private(set) var lastError: String?
 
     /// Callback for streaming preview updates (called with partial/confirmed text).
     var onStreamingUpdate: ((String) -> Void)?
@@ -121,6 +122,7 @@ final class VolcanoASREngine: ASREngineProtocol {
         let timeout = DispatchTime.now() + .seconds(15)
         if streamingSemaphore.wait(timeout: timeout) == .timedOut {
             NSLog("[VolcanoASR] Final result timed out")
+            lastError = "云端识别超时"
         }
 
         let result = streamingResult
@@ -139,6 +141,7 @@ final class VolcanoASREngine: ASREngineProtocol {
     // MARK: - WebSocket Management
 
     private func openWebSocket() -> Bool {
+        lastError = nil
         let connectId = UUID().uuidString
         var request = URLRequest(url: Self.endpoint)
         request.setValue(appKey, forHTTPHeaderField: "X-Api-App-Key")
@@ -181,8 +184,10 @@ final class VolcanoASREngine: ASREngineProtocol {
     }
 
     private func startReceiveLoop() {
-        wsTask?.receive { [weak self] result in
-            guard let self else { return }
+        let task = wsTask
+        task?.receive { [weak self] result in
+            // A cancelled session's last callback must not end the one after it.
+            guard let self, task === self.wsTask else { return }
             switch result {
             case .success(let message):
                 if case .data(let data) = message, data.count > 4 {
@@ -205,6 +210,7 @@ final class VolcanoASREngine: ASREngineProtocol {
                             return
                         }
                     case .error(let code, let msg):
+                        self.lastError = "云端识别出错（\(code)）"
                         NSLog("[VolcanoASR] Error %d: %@", code, msg)
                         self.signalOnce()
                         return
@@ -219,6 +225,7 @@ final class VolcanoASREngine: ASREngineProtocol {
 
             case .failure(let error):
                 NSLog("[VolcanoASR] Receive error: %@", error.localizedDescription)
+                self.lastError = "云端识别连接失败"
                 self.signalOnce()
             }
         }

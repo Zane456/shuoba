@@ -118,6 +118,9 @@ final class MeetingRecordingLoop {
                 config.minimumFrameInterval = CMTime(value: 1, timescale: 24)
                 config.pixelFormat = kCVPixelFormatType_32BGRA
                 let recorder = MeetingScreenRecorder(outputURL: URL(fileURLWithPath: videoPath))
+                recorder.onFailure = { [weak service] message in
+                    Task { @MainActor in service?.warnDuringMeeting(message) }
+                }
                 recorder.start(displaySize: videoSize, bitrate: quality.bitrate)
                 service.screenRecorder = recorder
             }
@@ -139,6 +142,7 @@ final class MeetingRecordingLoop {
         }
 
         if !systemAudioCaptured {
+            service.warnDuringMeeting("未采集到系统声音，请检查屏幕录制权限")
             if screenRecordingEnabled {
                 writer.writeToFile("> ⚠️ 系统音频与屏幕录制未能启用（可能未授予屏幕录制权限），本次录制仅采集麦克风。\n\n")
             } else {
@@ -239,17 +243,13 @@ final class MeetingRecordingLoop {
         // Skip persisting the meeting at all if no speech was captured —
         // user toggled record then walked away from the mic, no point
         // saving an empty header-only markdown or running the summary LLM.
+        // A screen recording is content of its own, so it keeps the files.
         let isEmptyMeeting = writer.transcribedSegmentCount == 0
+        let discardFiles = isEmptyMeeting && service.screenRecorder == nil
 
-        // Finalize the screen recording before touching files. An empty meeting
-        // discards the .mov along with the markdown/WAV; otherwise await the
-        // writer so the .mov is fully flushed.
+        // Await the recorder so the .mov is fully flushed.
         if let recorder = service.screenRecorder {
-            if isEmptyMeeting {
-                recorder.cancel()
-            } else {
-                _ = await recorder.finish()
-            }
+            _ = await recorder.finish()
             service.screenRecorder = nil
         }
 
@@ -257,7 +257,7 @@ final class MeetingRecordingLoop {
         // handle so we can delete it cleanly if the meeting was empty.
         writer.audioFile = nil
 
-        if isEmptyMeeting, let path = writer.markdownFilePath {
+        if discardFiles, let path = writer.markdownFilePath {
             try? FileManager.default.removeItem(atPath: path)
             if let audioPath = writer.audioFilePath {
                 try? FileManager.default.removeItem(atPath: audioPath)

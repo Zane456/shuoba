@@ -28,8 +28,9 @@ final class MeetingSummarizer {
 
     // MARK: - Public API
 
-    @discardableResult
-    func summarize(transcriptPath: String) async throws -> String {
+    /// Returns nil on success, or what is missing from the written document so
+    /// the caller can offer a retry. Throws when nothing was written.
+    func summarize(transcriptPath: String) async throws -> String? {
         let transcript = try String(contentsOfFile: transcriptPath, encoding: .utf8)
 
         let body = extractBody(from: transcript)
@@ -40,7 +41,8 @@ final class MeetingSummarizer {
         let client = try createLLMClient()
 
         // Step 1 — clean & restore the raw transcription.
-        let cleaned = try await cleanTranscript(body: body, client: client)
+        let (cleaned, cleanProblem) = try await cleanTranscript(body: body, client: client)
+        var problem = cleanProblem
 
         // Step 2 — generate a title and a summary from the cleaned text. A
         // failure here must not throw away the cleaned text.
@@ -51,6 +53,7 @@ final class MeetingSummarizer {
         } catch {
             title = Self.fallbackTitle()
             summary = "> ⚠️ 摘要生成失败：\(error.localizedDescription)。下方全文整理不受影响。"
+            problem = "标题和摘要未生成：\(error.localizedDescription)"
         }
 
         // Assemble and write the summary document.
@@ -76,7 +79,7 @@ final class MeetingSummarizer {
         """
 
         try content.write(to: summaryURL, atomically: true, encoding: .utf8)
-        return summaryURL.path
+        return problem
     }
 
     // MARK: - Step 1: Clean Transcript
@@ -84,7 +87,7 @@ final class MeetingSummarizer {
     /// Cleans the transcription chunk by chunk and concatenates the result.
     /// A chunk that fails to clean falls back to its raw text so no content
     /// is lost; only when *every* chunk fails does the whole step error out.
-    private func cleanTranscript(body: String, client: LLMClient) async throws -> String {
+    private func cleanTranscript(body: String, client: LLMClient) async throws -> (text: String, problem: String?) {
         let chunks = splitIntoChunks(body, maxSize: Self.cleanChunkSize)
         var cleanedParts: [String] = []
         var errors: [String] = []
@@ -115,7 +118,7 @@ final class MeetingSummarizer {
         if !errors.isEmpty {
             joined += "\n\n> 注意：部分内容整理失败，已保留原始转写 - \(errors.joined(separator: "; "))"
         }
-        return joined
+        return (joined, errors.isEmpty ? nil : "部分内容整理失败，已保留原始转写")
     }
 
     /// One retry covers the timeouts and thinking-only responses seen in practice.
@@ -282,7 +285,7 @@ final class MeetingSummarizer {
     }
 
     private func extractBody(from transcript: String) -> String {
-        if let range = transcript.range(of: "---\n\n") {
+        if let range = transcript.range(of: "\n---\n") {
             return String(transcript[range.upperBound...])
         }
         return transcript

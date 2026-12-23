@@ -34,6 +34,16 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
     @Published var elapsedSeconds: Int = 0
     @Published var savePath: String
     @Published var summaryError: String?
+    /// True while any summary is being generated. `state` is already `.idle`
+    /// by then, so quitting and the nightly restart need this.
+    @Published private(set) var isSummarizing = false
+    private var summaryCount = 0
+    private var summaryHeartbeat: Task<Void, Never>?
+
+    /// Read by extensions/dynamic-hotwords, which ignores it after 30 minutes.
+    private static let summaryMarkerURL = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        .appendingPathComponent("VoiceBrother/summarizing")
     /// Absolute path of the markdown file for the meeting currently being
     /// finalized. Non-nil only while `state` is `.finishing` / `.summarizing`;
     /// the History tab uses it to badge that file card as "生成中".
@@ -119,7 +129,12 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
         self.summarizer = MeetingSummarizer(configManager: configManager)
         super.init()
 
+        try? FileManager.default.removeItem(at: Self.summaryMarkerURL)  // left by a quit or crash
+
         let writer = MeetingTranscriptWriter()
+        writer.onWriteFailure = { [weak self] in
+            self?.warnDuringMeeting("录音写入失败，请检查磁盘空间")
+        }
         self.transcriptWriter = writer
         let transcriber = MeetingSegmentTranscriber(writer: writer, configManager: configManager)
         transcriber.service = self
@@ -380,10 +395,14 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
         summaryError = nil
         failedSummaryPath = nil
         processingMarkdownPath = path
+        beginSummary()
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                try await self.summarizer.summarize(transcriptPath: path)
+                if let problem = try await self.summarizer.summarize(transcriptPath: path) {
+                    self.failedSummaryPath = path
+                    self.summaryError = problem
+                }
                 NotificationCenter.default.post(name: .meetingFilesDidChange, object: nil)
             } catch {
                 self.failedSummaryPath = path
@@ -393,7 +412,31 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
             if self.processingMarkdownPath == path {
                 self.processingMarkdownPath = nil
             }
+            self.endSummary()
         }
+    }
+
+    private func beginSummary() {
+        summaryCount += 1
+        guard summaryCount == 1 else { return }
+        isSummarizing = true
+        try? Data().write(to: Self.summaryMarkerURL)
+        // Rewritten every 5 minutes so a long summary doesn't look stale.
+        summaryHeartbeat = Task {
+            while !Task.isCancelled {
+                try? Data().write(to: Self.summaryMarkerURL)
+                try? await Task.sleep(nanoseconds: 300 * 1_000_000_000)
+            }
+        }
+    }
+
+    private func endSummary() {
+        summaryCount -= 1
+        guard summaryCount == 0 else { return }
+        isSummarizing = false
+        summaryHeartbeat?.cancel()
+        summaryHeartbeat = nil
+        try? FileManager.default.removeItem(at: Self.summaryMarkerURL)
     }
 
     // MARK: - Elapsed Timer

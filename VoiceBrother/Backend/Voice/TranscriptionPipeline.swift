@@ -52,7 +52,7 @@ final class TranscriptionPipeline {
     // MARK: - Transcription
 
     /// Process cloud streaming result and inject text.
-    func processAndInject(text: String, chunks: [Data]) async {
+    func processAndInject(text: String, error: String?) async {
         // No hide() here — handleKeyRelease already hid the overlay the
         // instant the user let go. Error paths re-show via showBriefMessage.
 
@@ -64,6 +64,7 @@ final class TranscriptionPipeline {
         guard !text.isEmpty else {
             ASRLogger.shared.event(.asrFinished, sessionID: session,
                                    props: ["empty": true])
+            voice?.notifyUnlessRecording(error ?? "未识别到内容，请重试")
             voice?.transcriptionSettled()
             return
         }
@@ -71,6 +72,7 @@ final class TranscriptionPipeline {
         var processedText = processTranscript(text, session: session)
 
         guard !processedText.isEmpty else {
+            voice?.notifyUnlessRecording("未识别到内容，请重试")
             voice?.transcriptionSettled()
             return
         }
@@ -100,6 +102,7 @@ final class TranscriptionPipeline {
                 let polished = try await polisher.polish(processedText)
                 let changed = !polished.isEmpty && polished != processedText
                 if changed { processedText = polished }
+                voice?.polishFinished(error: nil)
                 ASRLogger.shared.event(.llmPolishCompleted, sessionID: session,
                                        props: ["dur_ms": ASRLogger.durMs(since: polishStart),
                                                "changed": changed])
@@ -109,6 +112,7 @@ final class TranscriptionPipeline {
                 // useful. But we surface the error so debugging is possible
                 // instead of silently dropping the call.
                 debugWarn("Polish failed: \(error.localizedDescription)")
+                voice?.polishFinished(error: error)
                 print("[VoiceService] LLM polish failed: \(error)")
                 ASRLogger.shared.event(.llmPolishFailed, sessionID: session,
                                        props: ["dur_ms": ASRLogger.durMs(since: polishStart),
@@ -122,6 +126,7 @@ final class TranscriptionPipeline {
         }
 
         await injectFinalText(processedText, session: session, engineName: "volcano")
+        if let error { voice?.notifyUnlessRecording("\(error)，内容可能不完整") }
         // Not while the next sentence is recording: the mic would pick it up.
         if voice?.isRecording != true { feedbackPlayer.playEndSound() }
 
@@ -333,14 +338,14 @@ final class TranscriptionPipeline {
             processedText = cleaned
         }
 
-        let isHotwordHallucination = Self.isLikelyHotwordHallucination(processedText, hotwords: hotwords)
+        let isHotwordHallucination = Self.isLikelyHotwordHallucination(processedText, hotwords: hotwords, appName: appContext)
         let isSilenceHallucination = Self.isLikelySilenceHallucination(processedText)
 
         guard !processedText.isEmpty, !isHotwordHallucination, !isSilenceHallucination else {
             debugLog("transcribeAndInject SKIPPED: processedText empty=\(processedText.isEmpty), isHotwordHallucination=\(isHotwordHallucination), isSilenceHallucination=\(isSilenceHallucination)")
             let msg = isSilenceHallucination
                 ? "未识别到语音，请检查麦克风"
-                : (processedText.isEmpty ? "未识别到内容，请重试" : "识别异常，请重试")
+                : (processedText.isEmpty ? engine.lastError ?? "未识别到内容，请重试" : "识别异常，请重试")
             voice?.notifyUnlessRecording(msg)
             voice?.transcriptionSettled()
             return
@@ -379,11 +384,13 @@ final class TranscriptionPipeline {
                 } else {
                     NSLog("[VoiceService] LLM polish: no change")
                 }
+                voice?.polishFinished(error: nil)
                 ASRLogger.shared.event(.llmPolishCompleted, sessionID: session,
                                        props: ["dur_ms": ASRLogger.durMs(since: polishStart),
                                                "changed": changed])
             } catch {
                 NSLog("[VoiceService] LLM polish failed: %@", String(describing: error))
+                voice?.polishFinished(error: error)
                 ASRLogger.shared.event(.llmPolishFailed, sessionID: session,
                                        props: ["dur_ms": ASRLogger.durMs(since: polishStart),
                                                "error": "\(error.localizedDescription)"])
@@ -500,33 +507,21 @@ final class TranscriptionPipeline {
         )
     }
 
-    /// Phrases that only appear inside our hotword priming prompt. If the ASR
-    /// output contains any of these, the model is echoing the context verbatim
-    /// — the user definitely did not speak this. Catches the failure mode
-    /// where the user holds the trigger key but stays silent: the model
-    /// regurgitates the whole "音频中可能出现以下专有名词：…" prompt.
-    private static let hotwordPromptMarkers: [String] = [
-        "音频中可能出现以下专有名词",
-        "音频中可能出现",
-        "以下专有名词",
-        "可能出现以下专有名词",
-        "用户正在使用"
-    ]
-
     /// Detect when the ASR output is dominated by hotword content — a sign the
     /// model hallucinated from in-context priming. Catches:
-    ///   1. Output containing the literal priming prompt prefix.
-    ///   2. Output that is *only* hotwords + punctuation.
+    ///   1. Output containing the literal priming prompt.
+    ///   2. Output that is *only* three or more hotwords + punctuation. One or two are
+    ///      what people say into a search field.
     ///   3. Output that is almost entirely hotwords with a few stray characters.
-    static func isLikelyHotwordHallucination(_ text: String, hotwords: [String]) -> Bool {
+    static func isLikelyHotwordHallucination(_ text: String, hotwords: [String], appName: String?) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !hotwords.isEmpty else { return false }
+        guard !trimmed.isEmpty else { return false }
 
-        // (1) Definitive: the output echoes our prompt prefix. No real speaker
-        // says "音频中可能出现以下专有名词" out loud — that's our scaffolding text.
-        for marker in hotwordPromptMarkers where trimmed.contains(marker) {
-            return true
-        }
+        // (1) The output echoes our prompt, whole or just its first sentence.
+        if trimmed.contains("可能出现以下专有名词") { return true }
+        if let appName, trimmed.filter({ !$0.isWhitespace && !$0.isPunctuation })
+            == "用户正在使用\(appName)".filter({ !$0.isWhitespace && !$0.isPunctuation }) { return true }
+        guard !hotwords.isEmpty else { return false }
 
         // Same echo with the prefix cut short: "专有名词：Claude、n8n、…" plus a stray
         // tail, which slips past the ratio check below.
@@ -545,10 +540,15 @@ final class TranscriptionPipeline {
         }
 
         var remaining = trimmed
+        var hits = 0
         for token in hotwordTokens.sorted(by: { $0.count > $1.count }) {
-            remaining = remaining.replacingOccurrences(of: token, with: "")
+            let parts = remaining.components(separatedBy: token)
+            hits += parts.count - 1
+            remaining = parts.joined()
         }
         remaining = remaining.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+
+        guard hits >= 3 else { return false }
 
         // Strict: nothing but hotwords + punctuation.
         if remaining.isEmpty { return true }

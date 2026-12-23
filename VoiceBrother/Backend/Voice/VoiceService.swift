@@ -32,9 +32,14 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
 
     // MARK: - Published State
 
-    @Published var state: ServiceState = .stopped
+    @Published var state: ServiceState = .stopped { didSet { syncListener() } }
     @Published var downloadProgress: DownloadProgress?
-    @Published var spaceReposition: Bool
+    @Published var spaceReposition: Bool {
+        didSet {
+            configManager.spaceReposition = spaceReposition
+            syncListener()
+        }
+    }
     /// Live cloud-LLM connection-warm-up state. Driven by `cloudLLMEnabled`
     /// flipping on/off (see the subscription in `init`); read by the settings
     /// card and the menu-bar LLM row.
@@ -79,6 +84,12 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
     /// when the user reloads the model to recover.
     var currentTranscribeTask: Task<String, Never>?
     private var keyboardListener: KeyboardListener?
+    /// A long recording runs and owns the microphone; dictation is off meanwhile.
+    private(set) var isMeetingActive = false
+    /// A press waiting for an engine start already under way. Cleared on release.
+    private var waitingPress: UUID?
+    /// What the cloud engine was built with, to notice an edited key or model.
+    private var cloudEngineCredentials: ProviderCredentials?
 
     /// Recording flag protected by a lock for thread-safe access from audio tap callback.
     private var _isRecording = false
@@ -243,6 +254,14 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         }
     }
 
+    /// A real call says more about the connection than the warm-up at launch did.
+    func polishFinished(error: Error?) {
+        guard anyLLMEnabled else { return }
+        // Truncated: the text was too long, the connection is fine.
+        if let error, case LLMError.truncated = error { return }
+        llmWarmupState = error.map { .failed(Self.shortWarmupError($0)) } ?? .ready
+    }
+
     private static func shortWarmupError(_ error: Error) -> String {
         let raw = (error as? LLMError)?.errorDescription ?? error.localizedDescription
         return raw.count > 160 ? String(raw.prefix(160)) + "…" : raw
@@ -268,6 +287,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
                     state = .error("需要辅助功能权限")
                     return
                 }
+                startKeyboardListener()
                 guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
                     state = .error("需要麦克风权限")
                     return
@@ -275,7 +295,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
 
                 // 2. Branch: cloud vs local
                 if configManager.asrProviderType == "cloud" {
-                    try await startCloudASR()
+                    startCloudASR()
                 } else {
                     let modelString = configManager.model
                     let selectedModel = ASRModel(rawValue: modelString) ?? .large
@@ -329,7 +349,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         self.asrEngine = engine
         loadedModelLabel = ASRModel.apple.fullName
         state = .ready
-        startKeyboardListener()
+        startFocusObserver()
         audioController.prewarmAudioEngine()
     }
 
@@ -373,7 +393,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         loadedModelLabel = model.fullName
         state = .ready
         debugLog("startQwenASR ready (state=.ready)")
-        startKeyboardListener()
+        startFocusObserver()
         audioController.prewarmAudioEngine()
         // Note: previously called `prefetchOtherLocalASRModel()` here to
         // pre-download the other size variant (0.6B ↔ 1.7B). Removed because
@@ -415,13 +435,24 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         }
     }
 
-    private func startCloudASR() async throws {
+    /// Keys and model names are edited in place, without a restart of dictation.
+    private func reloadCloudEngineIfNeeded() {
+        guard configManager.asrProviderType == "cloud", !isRecording,
+              state == .ready || (state.isIdle && state != .stopped),  // off stays off
+              let cloudEngineCredentials,
+              (configManager.cloudASRCredentials[configManager.cloudASRProvider] ?? ProviderCredentials())
+                != cloudEngineCredentials else { return }
+        startCloudASR(reload: true)
+    }
+
+    private func startCloudASR(reload: Bool = false) {
         guard let provider = CloudASRProvider(rawValue: configManager.cloudASRProvider) else {
             state = .error("未知的云端 ASR 提供商")
             return
         }
 
         let creds = configManager.cloudASRCredentials[provider.rawValue] ?? ProviderCredentials()
+        cloudEngineCredentials = creds
 
         switch provider {
         case .openaiWhisper:
@@ -454,7 +485,8 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
 
         loadedModelLabel = "云端·" + provider.displayName
         state = .ready
-        startKeyboardListener()
+        guard !reload else { return }  // the recording about to start opens the mic itself
+        startFocusObserver()
         audioController.prewarmAudioEngine()
     }
 
@@ -470,9 +502,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         audioRecoveryTimer?.invalidate()
         audioRecoveryTimer = nil
 
-        // Stop keyboard listener
-        keyboardListener?.stop()
-        keyboardListener = nil
+        waitingPress = nil
 
         // Stop focus observer. Flag is forced false so its disengage path doesn't
         // schedule a keep-alive timer right before we tear the engine down hard.
@@ -496,7 +526,12 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
 
     // MARK: - Keyboard Listener Setup
 
-    private func startKeyboardListener() {
+    /// Lives independently of dictation: double-⌘ starts and stops recordings, which
+    /// don't need the dictation model. Replaces a running listener, so it also picks
+    /// up a new trigger key or a permission granted again.
+    func startKeyboardListener() {
+        guard AXIsProcessTrusted() else { return }
+        keyboardListener?.stop()
         let triggerKeyString = configManager.triggerKey
         let trigger = TriggerKey(rawValue: triggerKeyString) ?? .cmd_r
 
@@ -531,10 +566,14 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
             }
         )
 
-        listener.start()
         self.keyboardListener = listener
+        syncListener()
+        listener.start()
+    }
 
-        startFocusObserver()
+    private func syncListener() {
+        keyboardListener?.isDictationSuppressed = isMeetingActive || state == .stopped
+        keyboardListener?.swallowsSpace = spaceReposition
     }
 
     /// Spin up the focus poller. Only useful when the input is Bluetooth — for
@@ -560,7 +599,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
     /// No-op on built-in mic (no SCO cost to pay) or when the service isn't ready.
     private func engageFocusWarmUp() async {
         guard AudioEngineController.isCurrentInputBluetooth() else { return }
-        guard keyboardListenerRef?.isMeetingActive != true else { return }
+        guard !isMeetingActive else { return }
         guard state == .ready else { return }
 
         // Recording is in progress: the engine is already up under recording's
@@ -597,7 +636,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
             try await audioController.startAudioEngine()
             // A meeting may have grabbed the mic, or focus may have moved away,
             // during the cold-start await — don't leave a resurrected engine.
-            guard isFocusWarmEngaged, keyboardListenerRef?.isMeetingActive != true else {
+            guard isFocusWarmEngaged, !isMeetingActive else {
                 debugLog("Focus warm-up: state changed during cold start — releasing engine")
                 audioController.stopAudioEngineImmediately()
                 isFocusWarmEngaged = false
@@ -649,10 +688,29 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         // previous one. So a press during recognition starts recording right away and
         // results are typed in order (see `finalizeRecordingAfterTail`). The cloud
         // streaming engine holds one session at a time and still has to wait.
+        guard !isMeetingActive else { return }
         if isCapturingTail { finalizeRecordingAfterTail() }
+        reloadCloudEngineIfNeeded()
+        // An engine start is under way: a text field just got focus, or the key was
+        // tapped a moment ago. Record as soon as it is through, if still held.
+        if isStartingEngine, !isRecording {
+            let id = UUID()
+            waitingPress = id
+            Task { @MainActor in
+                while isStartingEngine, waitingPress == id { try? await Task.sleep(nanoseconds: 20_000_000) }
+                guard waitingPress == id else { return }
+                waitingPress = nil
+                handleKeyPress()
+            }
+            return
+        }
         let canOverlap = state == .transcribing && !(asrEngine is VolcanoASREngine)
         guard state == .ready || canOverlap, !isRecording, !isStartingEngine else {
-            if case .error = state { overlay.showBriefMessage("听写出错，请打开主窗口查看") }
+            switch state {
+            case .error: overlay.showBriefMessage("听写出错，请打开主窗口查看")
+            case .downloading, .loading: overlay.showBriefMessage("模型尚未就绪，请稍候")
+            default: break
+            }
             debugLog("handleKeyPress REJECTED: state=\(state.displayText), isRecording=\(isRecording), isStartingEngine=\(isStartingEngine)")
             ASRLogger.shared.event(.keyPress, sessionID: currentSessionID,
                                    props: ["rejected": true, "state": state.displayText])
@@ -821,6 +879,10 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
     }
 
     private func handleKeyRelease() {
+        if waitingPress != nil {
+            waitingPress = nil
+            return
+        }
         guard isRecording else {
             debugLog("handleKeyRelease REJECTED: isRecording=false (recording never started?)")
             ASRLogger.shared.event(.keyRelease, sessionID: currentSessionID,
@@ -905,7 +967,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         if let volcEngine = asrEngine as? VolcanoASREngine, volcEngine.isStreaming {
             pendingASRTask = Task { @MainActor in
                 let text = await Task.detached { volcEngine.finishStreaming() }.value
-                await self.transcriptionPipeline.processAndInject(text: text, chunks: chunks)
+                await self.transcriptionPipeline.processAndInject(text: text, error: volcEngine.lastError)
             }
         } else {
             let session = currentSessionID
@@ -922,6 +984,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
     }
 
     private func handleCancel() {
+        waitingPress = nil
         guard isRecording || state == .recording else { return }
         ASRLogger.shared.event(.interruptEsc, sessionID: currentSessionID)
         // Abort any pending tail-capture so the scheduled finalize bails out.
@@ -969,6 +1032,8 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
             mouseCursorPosition: cgPoint,
             mouseButton: .left
         ) {
+            // The held trigger would make it a ⌥- or ⌘-click.
+            mouseDown.flags = []
             mouseDown.post(tap: loc)
         }
         if let mouseUp = CGEvent(
@@ -977,11 +1042,13 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
             mouseCursorPosition: cgPoint,
             mouseButton: .left
         ) {
+            mouseUp.flags = []
             mouseUp.post(tap: loc)
         }
     }
 
     private func handleMeetingToggle() {
+        waitingPress = nil
         ASRLogger.shared.event(.interruptMeetingToggle, sessionID: currentSessionID,
                                props: ["wasRecording": isRecording])
         // Cancel any in-progress voice recording (including tail capture)
@@ -1061,23 +1128,10 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
 
     // MARK: - Helpers
 
-    /// Update keyboard listener when trigger key changes. Call after restart.
-    func updateTriggerKey() {
-        keyboardListener?.stop()
-        if state == .ready {
-            startKeyboardListener()
-        }
-    }
-
-    /// Expose the keyboard listener for MeetingService to set meetingActive.
-    var keyboardListenerRef: KeyboardListener? {
-        keyboardListener
-    }
-
-    /// Toggle meeting-active suppression from MeetingService via the protocol
-    /// instead of reaching into `keyboardListenerRef` directly.
+    /// Kept here, not on the listener, which is replaced whenever the trigger changes.
     func setMeetingActive(_ active: Bool) {
-        keyboardListenerRef?.isMeetingActive = active
+        isMeetingActive = active
+        syncListener()
     }
 
     // MARK: - Debug

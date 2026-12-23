@@ -177,8 +177,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Here rather than in the main window's onAppear: macOS opens a login item
         // without creating the window, and the record key would stay dead.
         // Permissions granted later are picked up by the window's onChange.
-        if AXIsProcessTrusted(), AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
-            MainActor.assumeIsolated { voiceService?.start() }
+        MainActor.assumeIsolated {
+            voiceService?.startKeyboardListener()
+            if AXIsProcessTrusted(), AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+                voiceService?.start()
+            }
         }
     }
 
@@ -206,12 +209,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// ⌘Q while recording would cut the recording off without a word.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let meetingService, meetingService.state.isBusy else { return .terminateNow }
+        guard let meetingService,
+              meetingService.state.isBusy || meetingService.isSummarizing else { return .terminateNow }
+        let recording = meetingService.state.isBusy
         let alert = NSAlert()
-        alert.messageText = "正在录音，退出将中断"
-        alert.informativeText = "已录下的内容会保留，但不会生成摘要。"
+        alert.messageText = recording ? "正在录音，退出将中断" : "正在生成摘要，退出将中断"
+        alert.informativeText = recording ? "已录下的内容会保留，但不会生成摘要。" : "录音文字会保留，摘要不会生成。"
         alert.icon = NSApp.applicationIconImage
-        alert.addButton(withTitle: "继续录音")
+        alert.addButton(withTitle: recording ? "继续录音" : "继续生成")
         alert.addButton(withTitle: "退出")
         NSApp.activate(ignoringOtherApps: true)
         return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel

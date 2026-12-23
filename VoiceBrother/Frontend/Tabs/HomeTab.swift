@@ -39,6 +39,11 @@ struct HomeTab: View {
         .onReceive(NotificationCenter.default.publisher(for: .historyStoreDidChange)) { _ in
             Task { await reload() }
         }
+        // Or yesterday's count stays up, labelled 今日.
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+            .receive(on: DispatchQueue.main)) { _ in
+            Task { await reload() }
+        }
     }
 
     private func reload() async {

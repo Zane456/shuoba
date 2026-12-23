@@ -22,6 +22,8 @@ final class QwenASREngine: ASREngineProtocol {
                 audio: audio,
                 sampleRate: sampleRate,
                 language: language,
+                // The default 448 cuts off a fast speaker's two minutes.
+                maxTokens: max(448, audio.count / max(sampleRate, 1) * 8),
                 context: context
             )
         }

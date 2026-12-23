@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// Self-learning correction subsystem — Voice Brother's local equivalent of
@@ -28,6 +29,10 @@ final class CorrectionLearningEngine {
     /// Rules promoted from user corrections. Read by `VoiceService` and merged
     /// after the user's manual rules when processing each transcription.
     private(set) var activeRules: [ReplacementRule] = []
+
+    /// Undone rules, so the nightly script can't bring them back.
+    private var rejected: Set<RejectedRule> = []
+    private var manualRulesObserver: AnyCancellable?
 
     /// Common spoken words / fillers / pronouns that recur in almost every
     /// utterance. An auto-learned rule whose `from` is one of these fires on
@@ -88,6 +93,13 @@ final class CorrectionLearningEngine {
     func configure(configManager: ConfigManager) {
         self.configManager = configManager
         self.activeRules = journal.loadRules()
+        self.rejected = journal.loadRejected()
+        // Adding a rule by hand takes it off the rejected list.
+        manualRulesObserver = configManager.appConfig.$replacements.sink { [weak self] rules in
+            for rule in rules where rule.source != .learned {
+                self?.unreject(from: rule.from, to: rule.to)
+            }
+        }
         migrateOrphanedLearnedRules()
         evictNonLearnableRules()
         journal.log("ENGINE  启动 — 已加载 \(activeRules.count) 条已学规则")
@@ -111,7 +123,8 @@ final class CorrectionLearningEngine {
 
         var existingFroms = Set(activeRules.map { $0.from })
         var moved = 0
-        for orphan in orphans where !existingFroms.contains(orphan.from) {
+        for orphan in orphans where !existingFroms.contains(orphan.from)
+            && !rejected.contains(RejectedRule(from: orphan.from, to: orphan.to)) {
             activeRules.append(orphan)
             existingFroms.insert(orphan.from)
             moved += 1
@@ -233,6 +246,7 @@ final class CorrectionLearningEngine {
         if let revertIdx = activeRules.firstIndex(where: { $0.from == pair.to && $0.to == pair.from }) {
             let stale = activeRules.remove(at: revertIdx)
             journal.persistRules(activeRules)
+            reject([stale])
             journal.log("REVERT  撤销已学规则 \"\(stale.from)\" → \"\(stale.to)\"（用户反向编辑）")
             return LearnResult(learned: false, from: pair.from, to: pair.to,
                                message: "已撤销之前学的：\(stale.from) → \(stale.to)")
@@ -301,6 +315,8 @@ final class CorrectionLearningEngine {
             journal.log("SKIP    pair \"\(pair.from)\" → \"\(pair.to)\" 与已学规则 \"\(conflict.from)\" → \"\(conflict.to)\" 重叠")
             return LearnResult(learned: false, from: pair.from, to: pair.to, message: "")
         }
+
+        unreject(from: pair.from, to: pair.to)  // the user is teaching it again
 
         // Already learned this source term?
         if let idx = activeRules.firstIndex(where: { $0.from == pair.from }) {
@@ -379,9 +395,20 @@ final class CorrectionLearningEngine {
 
     /// Drop a learned rule (e.g. a bad capture the user wants undone).
     func forget(from: String) {
+        reject(activeRules.filter { $0.from == from })
         activeRules.removeAll { $0.from == from }
         journal.persistRules(activeRules)
         journal.log("FORGET  删除已学规则 \"\(from)\"")
+    }
+
+    private func reject(_ rules: [ReplacementRule]) {
+        rejected.formUnion(rules.map { RejectedRule(from: $0.from, to: $0.to) })
+        journal.persistRejected(rejected)
+    }
+
+    private func unreject(from: String, to: String) {
+        guard rejected.remove(RejectedRule(from: from, to: to)) != nil else { return }
+        journal.persistRejected(rejected)
     }
 
     // MARK: - Inspection (UI / debugging)

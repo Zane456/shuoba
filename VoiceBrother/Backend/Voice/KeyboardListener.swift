@@ -27,9 +27,13 @@ final class KeyboardListener {
     private var triggerMouseButton: Int?
     private var pressed = false
     private var spaceSwallowed = false
-    /// Written from MainActor (MeetingService), read from CGEventTap background
-    /// thread. Must be accessed via `isMeetingActive` to route through the lock.
-    private var _meetingActive = false
+    /// When the trigger went down, so a shortcut typed with it can be told from an
+    /// accidental key press late in a sentence.
+    private var pressedSince: TimeInterval = 0
+    /// Written from MainActor, read from the CGEventTap background thread; go
+    /// through `isDictationSuppressed` / `swallowsSpace` for the lock.
+    private var _dictationSuppressed = false
+    private var _swallowsSpace = true
     private let stateLock = NSLock()
 
     // Both-Command hold detection (hold both Cmd keys for 0.5s to toggle meeting)
@@ -131,27 +135,23 @@ final class KeyboardListener {
         listenerThread = nil
     }
 
-    func updateTriggerKey(_ keyCode: CGKeyCode, flagMask: CGEventFlags, mouseButton: Int? = nil) {
-        self.triggerKey = keyCode
-        self.flagMask = flagMask
-        self.triggerMouseButton = mouseButton
+    /// When true (a recording runs, or dictation is off) the trigger key belongs to
+    /// the system again. The double-⌘ gesture keeps working.
+    /// Crosses the MainActor ↔ CGEventTap thread boundary, so serialize via lock.
+    var isDictationSuppressed: Bool {
+        get { stateLock.withLock { _dictationSuppressed } }
+        set { stateLock.withLock { _dictationSuppressed = newValue } }
     }
 
-    /// When true, single-key press/release callbacks are suppressed.
-    /// Crosses the MainActor ↔ CGEventTap thread boundary, so serialize via lock.
-    var isMeetingActive: Bool {
-        get { stateLock.withLock { _meetingActive } }
-        set { stateLock.withLock { _meetingActive = newValue } }
+    /// Whether space moves the cursor while the trigger is held.
+    var swallowsSpace: Bool {
+        get { stateLock.withLock { _swallowsSpace } }
+        set { stateLock.withLock { _swallowsSpace = newValue } }
     }
 
     // MARK: - Run Loop (background thread)
 
     private func runEventListener() {
-        // Always include mouse events — the user may switch to a mouse-button
-        // trigger at runtime via `updateTriggerKey`, and re-creating the tap
-        // would require tearing down the run loop. Cost of extra events is
-        // negligible since handleEvent fast-paths anything that isn't our
-        // configured button.
         let eventMask: CGEventMask =
             (1 << CGEventType.flagsChanged.rawValue)
             | (1 << CGEventType.keyDown.rawValue)
@@ -201,6 +201,7 @@ final class KeyboardListener {
                     // Delay elapsed, no second command — start voice recording
                     pressPendingTime = 0
                     pressed = true
+                    pressedSince = now
                     let callback = onPress
                     DispatchQueue.global(qos: .userInitiated).async {
                         callback()
@@ -280,13 +281,19 @@ final class KeyboardListener {
             return Unmanaged.passUnretained(event)
         }
 
+        // The release of a key held while suppression began never gets handled below.
+        if isDictationSuppressed {
+            pressed = false
+            pressPendingTime = 0
+        }
+
         // Mouse-side-button trigger. Mouse buttons give us explicit down/up events
         // (no flagsChanged-style ambiguity), so we don't need the 80ms dual-Cmd
         // delay — fire press/release immediately. We swallow the event when it
         // matches our configured button so the system's default back/forward
         // navigation doesn't double-fire while the user is recording.
         if eventType == .otherMouseDown || eventType == .otherMouseUp {
-            guard let myButton = triggerMouseButton, !isMeetingActive else {
+            guard let myButton = triggerMouseButton, !isDictationSuppressed else {
                 return Unmanaged.passUnretained(event)
             }
             let buttonNumber = Int(event.getIntegerValueField(.mouseEventButtonNumber))
@@ -346,9 +353,9 @@ final class KeyboardListener {
 
         // Space key handling during recording
         if eventType == .keyDown || eventType == .keyUp {
-            if pressed && keycode == 0x31 { // space
+            if keycode == 0x31, pressed, swallowsSpace || spaceSwallowed {
                 if eventType == .keyDown {
-                    if isMeetingActive {
+                    if isDictationSuppressed {
                         return Unmanaged.passUnretained(event)
                     }
                     onReposition()
@@ -357,6 +364,18 @@ final class KeyboardListener {
                 } else if eventType == .keyUp && spaceSwallowed {
                     spaceSwallowed = false
                     return nil
+                }
+            } else if eventType == .keyDown, triggerMouseButton == nil,
+                      keycode != 0x24, keycode != 0x4C,  // Return sends the last message, no shortcut
+                      event.getIntegerValueField(.eventSourceUnixProcessID) == 0 {
+                // The trigger is part of a shortcut (⌥⌫, ⌘C), not of a sentence. Only
+                // near the start: a key brushed later must not throw the sentence away.
+                // Simulated keys carry a pid; our own typing must not cancel anything.
+                if pressPendingTime > 0 {
+                    pressPendingTime = 0
+                } else if pressed, CACurrentMediaTime() - pressedSince < 1 {
+                    pressed = false
+                    cancelPending = true
                 }
             }
             return Unmanaged.passUnretained(event)
@@ -396,7 +415,7 @@ final class KeyboardListener {
         let isNonCmdModifierKeycode = (keycode == 0x38 || keycode == 0x3C   // shift L/R
                                     || keycode == 0x3A || keycode == 0x3D   // option L/R
                                     || keycode == 0x3B || keycode == 0x3E)  // control L/R
-        if isNonCmdModifierKeycode && Int64(triggerKey) == keycode && !isMeetingActive {
+        if isNonCmdModifierKeycode && Int64(triggerKey) == keycode && !isDictationSuppressed {
             let isPressed = flags.contains(flagMask)
             if isPressed && !pressed && pressPendingTime == 0 && !hasOtherModifier {
                 pressPendingTime = CACurrentMediaTime()
@@ -447,8 +466,8 @@ final class KeyboardListener {
                 meetingTriggeredWhileHeld = false
             }
 
-            // Meeting active → suppress single-key events (but dual-command detection above still runs)
-            if isMeetingActive {
+            // Suppressed → no single-key events (but dual-command detection above still runs)
+            if isDictationSuppressed {
                 return Unmanaged.passUnretained(event)
             }
 

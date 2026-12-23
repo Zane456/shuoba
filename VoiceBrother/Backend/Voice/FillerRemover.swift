@@ -15,9 +15,13 @@ enum FillerRemover {
     /// Pure hesitation sounds — never part of a word, removed anywhere.
     private static let hesitationSounds = "(?:[呃嗯诶]|哎(?![呀哟]))+"
 
-    /// 口头禅 that are also real words (也就是说 / 反正). Removed only at a
-    /// clause start, never mid-clause.
-    private static let clauseStartFillers = ["就是说", "怎么说呢", "你知道吧", "我觉得吧", "反正", "其实吧"]
+    /// 口头禅 that are also real words. Removed only at a clause start, and not
+    /// when the next character makes them part of something else (就是说明书,
+    /// 反正弦, 吧台).
+    private static let clauseStartFillers = [
+        "就是说(?![明服话法不清得到完过了起笑])", "怎么说呢(?!$)", "你知道吧(?![台啦唧])",
+        "我觉得吧(?![台啦唧])", "反正(?![弦切面比例两])", "其实吧(?![台啦唧])",
+    ]
 
     /// Clause start = start of text or right after punctuation. Captured as $1.
     private static let clauseStart = "(^|[，,。.！!？?；;：:、])\\s*"
@@ -108,20 +112,19 @@ enum FillerRemover {
         // noun it is a demonstrative ("点那个页面"), and nouns can't be enumerated.
         result = replacePattern(result, pattern: Self.clauseStart + "那个(?=[，,。.！!；;、])", with: "$1")
 
-        // "就是" — remove when at sentence start or after punctuation (filler
-        // usage). Capture the leading boundary as $1 so the punctuation is KEPT
-        // (the old pattern consumed it, merging "好的。就是这个" → "好的这个").
-        // `(?!说)` keeps the conjunction "就是说" intact. The lookbehind keeps
-        // "不是A，就是B", where 就是 carries the meaning.
-        result = replacePattern(result, pattern: "(?<!不是[^，,。]{0,12}[，,])(?:(?<=[，,。.！!？?；;])|^)\\s*就是(?!说)", with: "")
+        // "就是" — filler at sentence start or after punctuation. Capture-free
+        // lookbehind keeps the punctuation. `(?!说)` leaves "就是说" to the list
+        // above. Kept where it answers or contrasts: "不是A，就是B", "要么…，就是…",
+        // "好的，就是明天", "他说，就是他干的", "，就是最好的".
+        result = replacePattern(result, pattern: "(?<!(?:不是|要么)[^，,。]{0,12}[，,])(?<!(?:好的|[他她]说)[，,])(?:(?<=[，,。.！!？?；;])|^)\\s*就是(?![说最])", with: "")
 
         // "其实" — only remove "其实" at the very start (filler usage)
-        result = replacePattern(result, pattern: "^其实[，,]?", with: "")
+        result = replacePattern(result, pattern: "^其实(?!吧)[，,]?", with: "")
 
         // "说实话"/"老实说" — 仅在句首或标点后（filler 位）删除；保留真实动词短语
         // 用法（"他说实话从不撒谎" / "你要老实说" 不能被砍成 "他" / "你要"）。
         // 与"就是"同一策略：捕获前导边界为 $1 把标点留住。
-        result = replacePattern(result, pattern: "(^|[，,。.！!？?；;])[\\s]*(?:说实话|老实说)[，,]?", with: "$1")
+        result = replacePattern(result, pattern: "(^|[，,。.！!？?；;])[\\s]*(?:说实话(?![筒剧]|很难)|老实说(?![明话教法服]))[，,]?", with: "$1")
 
         // 单字"啊" — context-aware：仅删贴着标点的（filler 用法），
         // 保留夹在字中间的（"漂亮啊"/"哎呀"中的"啊"是真感叹/复合词）。
@@ -139,72 +142,24 @@ enum FillerRemover {
         return result
     }
 
-    /// Context-aware removal of "是吧"/"对吧".
-    /// Keep at sentence end (followed by sentence-ending punctuation or EOS) —
-    /// legitimate question/confirmation particles ("对吧？", "是吧！").
-    /// Remove in mid-sentence where they act as filler padding
-    /// ("对吧，我们继续", "是吧，然后呢").
-    /// Characters that, immediately before 是吧/对吧, fuse it into a verb phrase
-    /// (不是吧 / 就是吧 / 真对吧 / 也是吧 / 还是吧). There the 是/对 belongs to the
-    /// preceding word and only 吧 is the particle, so the span must NOT be
-    /// stripped as filler.
-    private static let compoundLeadChars: Set<Character> = ["不", "就", "真", "也", "还", "可"]
-
+    /// "是吧"/"对吧" are filler mid-sentence ("对吧，我们继续"). At a sentence end
+    /// they ask something; before 台/啦 they are part of a word ("是吧台"). After
+    /// 不/就/真… the 是/对 belongs to that word (不是吧).
     private static func removeMiddleBaParticle(from text: String) -> String {
-        let targets = ["是吧", "对吧"]
-        var result = text
-        // Sentence-ending punctuation — if "是吧/对吧" is followed by one of
-        // these (or is at the very end), it's a real particle, keep it.
-        let sentenceEnders: Set<Character> = ["？", "？", "！", "。", ".", "！", "\n"]
-        // Mid-sentence marker: comma or other content after → filler.
-        for target in targets {
-            var output = ""
-            var i = result.startIndex
-            while i < result.endIndex {
-                if result[i...].hasPrefix(target) {
-                    let afterIdx = result.index(i, offsetBy: target.count, limitedBy: result.endIndex) ?? result.endIndex
-                    if afterIdx == result.endIndex {
-                        // End of string — keep (legitimate trailing particle)
-                        output += target
-                        i = afterIdx
-                    } else if let nextChar = result[afterIdx...].first,
-                              sentenceEnders.contains(nextChar) {
-                        // Before sentence-ending punctuation — keep
-                        output += target
-                        i = afterIdx
-                    } else if i > result.startIndex,
-                              Self.compoundLeadChars.contains(result[result.index(before: i)]) {
-                        // Preceded by 不/就/真… — the 是/对 belongs to that word
-                        // (不是吧 / 就是吧 / 真对吧), only the trailing 吧 is a
-                        // particle. Removing "是吧" here would maim "不是吧"→"不".
-                        output += target
-                        i = afterIdx
-                    } else {
-                        // Mid-sentence filler — remove
-                        i = afterIdx
-                    }
-                } else {
-                    output.append(result[i])
-                    i = result.index(after: i)
-                }
-            }
-            result = output
-        }
-        return result
+        replacePattern(text, pattern: "(?<![不就真也还可])[是对]吧(?=[^台啦唧啊呢。.！!？?\\n])", with: "")
     }
 
-    /// Remove standalone filler "啊" only when it's adjacent to punctuation or at
-    /// the start of input — typical filler positions like "啊，xxx" / "xxx啊，" /
-    /// "xxx啊？". A trailing "啊" with no punctuation is kept (e.g. "漂亮啊"),
-    /// since it's likely a legitimate sentence-final modal particle.
+    /// Remove filler "啊" next to punctuation. Kept where it carries tone: "天啊"
+    /// "好啊" "对啊", and as part of 啊哈/啊哟. An unpunctuated
+    /// trailing "啊" ("漂亮啊") is kept too.
     private static func removeStandaloneA(from text: String) -> String {
         var result = text
-        // 1. "啊"前贴着标点："，啊xxx" → "，xxx"
-        result = replacePattern(result, pattern: "([，,。.！!？?；;])啊", with: "$1")
-        // 2. "啊"后贴着标点："xxx啊，" → "xxx，"，含句末"啊。/啊？/啊！"
-        result = replacePattern(result, pattern: "啊([，,。.！!？?；;])", with: "$1")
-        // 3. 字符串开头的"啊"（可能后接逗号或空白）："啊，xxx" → "xxx"
-        result = replacePattern(result, pattern: "^啊[，,。！!？?]?[\\s]*", with: "")
+        // After punctuation: "，啊xxx" → "，xxx"
+        result = replacePattern(result, pattern: "([，,。.！!？?；;])啊+(?![啊哈哟呀？?])", with: "$1")
+        // Before punctuation: "这个电流啊，" → "这个电流，"
+        result = replacePattern(result, pattern: "(?<=[^天好对是行妈啊])啊+(?=[，,。.；;！!？?])", with: "")
+        // At the start: "啊，xxx" → "xxx"
+        result = replacePattern(result, pattern: "^啊+(?![啊哈哟呀？?])[，,。！!]?\\s*", with: "")
         return result
     }
 

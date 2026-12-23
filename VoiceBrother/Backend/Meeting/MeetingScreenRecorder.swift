@@ -26,6 +26,9 @@ final class MeetingScreenRecorder: NSObject, @unchecked Sendable {
 
     private let outputURL: URL
 
+    /// Tells the user that screen recording is over. Set before `start`.
+    var onFailure: ((String) -> Void)?
+
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
@@ -100,21 +103,28 @@ final class MeetingScreenRecorder: NSObject, @unchecked Sendable {
                 self.audioInput = audioInput
             } catch {
                 print("[MeetingScreenRecorder] start failed: \(error). Screen recording disabled for this meeting.")
-                self.failed = true
+                self.fail("录屏未能启动")
             }
         }
     }
 
-    /// Finalize the `.mov`. Returns true only if a usable file was written.
-    /// On failure (or if no video frame ever arrived) the partial file is
-    /// deleted. Awaited by `MeetingService` during meeting finalization.
+    /// Finalize the `.mov`. Returns true only if it was finalized cleanly. A
+    /// file with no video frame is deleted; after a mid-recording failure the
+    /// written fragments stay on disk. Awaited during meeting finalization.
     @discardableResult
     func finish() async -> Bool {
         await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             outputQueue.async {
-                guard let writer = self.writer, self.sessionStarted, !self.failed else {
+                guard let writer = self.writer, self.sessionStarted else {
                     self.writer?.cancelWriting()
                     try? FileManager.default.removeItem(at: self.outputURL)
+                    continuation.resume(returning: false)
+                    return
+                }
+                // cancelWriting would delete the file, and finishing a failed
+                // writer raises. The fragments already written stay playable.
+                guard writer.status == .writing else {
+                    self.fail("录屏已停止，已录部分保留")
                     continuation.resume(returning: false)
                     return
                 }
@@ -123,7 +133,7 @@ final class MeetingScreenRecorder: NSObject, @unchecked Sendable {
                 writer.finishWriting {
                     let ok = writer.status == .completed
                     if !ok {
-                        try? FileManager.default.removeItem(at: self.outputURL)
+                        self.outputQueue.async { self.fail("录屏未能完整保存") }
                     }
                     continuation.resume(returning: ok)
                 }
@@ -143,6 +153,13 @@ final class MeetingScreenRecorder: NSObject, @unchecked Sendable {
         }
     }
 
+    /// Call on `outputQueue`. Reports only the first failure.
+    private func fail(_ message: String) {
+        guard !failed else { return }
+        failed = true
+        onFailure?(message)
+    }
+
     // MARK: - Audio
 
     /// Append a chunk of mixed mono 16 kHz float samples. Called from
@@ -150,6 +167,10 @@ final class MeetingScreenRecorder: NSObject, @unchecked Sendable {
     /// started (so audio shares the video timeline).
     func appendAudio(_ samples: [Float]) {
         outputQueue.async {
+            // Called every 0.5s: notices a writer that died between frames.
+            if self.sessionStarted, self.writer?.status == .failed {
+                self.fail("录屏已停止，已录部分保留")
+            }
             guard !self.failed, self.sessionStarted,
                   let audioInput = self.audioInput,
                   !samples.isEmpty else { return }
@@ -157,7 +178,7 @@ final class MeetingScreenRecorder: NSObject, @unchecked Sendable {
             guard audioInput.isReadyForMoreMediaData else { return }
             if !audioInput.append(sampleBuffer) {
                 print("[MeetingScreenRecorder] audio append failed: \(String(describing: self.writer?.error))")
-                self.failed = true
+                self.fail("录屏已停止，已录部分保留")
             }
         }
     }
@@ -264,7 +285,7 @@ extension MeetingScreenRecorder: @preconcurrency SCStreamOutput {
         guard videoInput.isReadyForMoreMediaData else { return }
         if !videoInput.append(sampleBuffer) {
             print("[MeetingScreenRecorder] video append failed: \(String(describing: writer.error))")
-            failed = true
+            fail("录屏已停止，已录部分保留")
         }
     }
 

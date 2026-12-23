@@ -18,28 +18,18 @@ extension MeetingHistoryView {
         }
     }
 
-    /// True when `file` is the markdown of the meeting currently being
-    /// finalized — i.e. MeetingService is in `.finishing` / `.summarizing`
-    /// and its processing file matches this card. Matched by filename
-    /// (timestamped, unique per directory) to avoid path-normalization gaps.
+    /// True when `file` is the transcript currently being saved or summarized.
+    /// Matched by filename (timestamped, unique per directory) to avoid
+    /// path-normalization gaps.
     private func isProcessing(_ file: MarkdownFile) -> Bool {
-        guard let activePath = meetingService.processingMarkdownPath else { return false }
-        switch meetingService.state {
-        case .finishing, .summarizing:
-            return URL(fileURLWithPath: activePath).lastPathComponent
-                == file.url.lastPathComponent
-        default:
-            return false
-        }
+        guard let activePath = meetingService.processingMarkdownPath,
+              meetingService.state == .finishing || meetingService.isSummarizing else { return false }
+        return URL(fileURLWithPath: activePath).lastPathComponent == file.url.lastPathComponent
     }
 
-    /// Stage-specific badge text. Empty when not processing.
+    /// Stage-specific badge text.
     private var processingBadgeText: String {
-        switch meetingService.state {
-        case .finishing: return "整理中"
-        case .summarizing: return "生成摘要中"
-        default: return ""
-        }
+        meetingService.state == .finishing ? "整理中" : "正在生成摘要"
     }
 
     @ViewBuilder var emptyState: some View {

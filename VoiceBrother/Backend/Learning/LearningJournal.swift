@@ -19,11 +19,18 @@ struct HitStat: Codable {
     var last: String
 }
 
+/// A learned rule the user undid. Nothing may bring it back on its own.
+struct RejectedRule: Codable, Hashable {
+    let from: String
+    let to: String
+}
+
 /// On-disk record-keeping for the correction-learning subsystem.
 ///
 /// Everything lives under `~/Library/Application Support/VoiceBrother/learning/`,
 /// kept apart from the rest of the app's storage:
 ///   • `learned_rules.json` — rules promoted from user corrections
+///   • `rejected_rules.json` — undone rules; also read by extensions/dynamic-hotwords
 ///   • `corrections.json`   — raw (original→corrected) captures, newest first, capped
 ///   • `stats.json`         — per-day aggregates, the effectiveness ledger
 ///   • `rule_hits.json`     — per-rule cumulative hit counts (`from` → HitStat)
@@ -41,6 +48,7 @@ final class LearningJournal {
     private let queue = DispatchQueue(label: "com.voicebrother.learning.journal")
     private let dir: URL
     private let rulesURL: URL
+    private let rejectedURL: URL
     private let correctionsURL: URL
     private let statsURL: URL
     private let ruleHitsURL: URL
@@ -58,6 +66,7 @@ final class LearningJournal {
             .appendingPathComponent("VoiceBrother/learning", isDirectory: true)
         self.dir = base
         self.rulesURL = base.appendingPathComponent("learned_rules.json")
+        self.rejectedURL = base.appendingPathComponent("rejected_rules.json")
         self.correctionsURL = base.appendingPathComponent("corrections.json")
         self.statsURL = base.appendingPathComponent("stats.json")
         self.ruleHitsURL = base.appendingPathComponent("rule_hits.json")
@@ -96,6 +105,24 @@ final class LearningJournal {
         queue.sync { [self] in
             guard let data = try? JSONEncoder().encode(rules) else { return }
             try? data.write(to: rulesURL, options: .atomic)
+        }
+    }
+
+    // MARK: - Rejected rules
+
+    func loadRejected() -> Set<RejectedRule> {
+        queue.sync {
+            guard let data = try? Data(contentsOf: rejectedURL),
+                  let rules = try? JSONDecoder().decode([RejectedRule].self, from: data)
+            else { return [] }
+            return Set(rules)
+        }
+    }
+
+    func persistRejected(_ rules: Set<RejectedRule>) {
+        queue.sync { [self] in
+            guard let data = try? JSONEncoder().encode(Array(rules)) else { return }
+            try? data.write(to: rejectedURL, options: .atomic)
         }
     }
 

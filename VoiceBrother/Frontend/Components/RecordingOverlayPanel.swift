@@ -376,13 +376,13 @@ final class RecordingOverlayPanel: NSPanel, OverlayPresenting {
         streamingState.setTarget(message)
         resizePanelToFitContent()
 
-        if alphaValue < 0.99 {
-            positionAtScreenTopCenter()
-            orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.2
-                self.animator().alphaValue = 1.0
-            }
+        // Also when it looks visible: right after hide() alphaValue still reads 1 while
+        // the fade-out runs, and only a new animation replaces it.
+        if alphaValue < 0.99 { positionAtScreenTopCenter() }
+        orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.2
+            self.animator().alphaValue = 1.0
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in

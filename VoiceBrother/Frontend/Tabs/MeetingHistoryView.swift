@@ -14,8 +14,9 @@ struct MeetingHistoryView: View {
     @State var refreshTimer: Timer?
 
     struct MarkdownFile: Identifiable {
-        let id = UUID()
         let url: URL
+        /// Stable across rescans, or every refresh rebuilds the rows and drops hover.
+        var id: URL { url }
         let name: String
         let modifiedDate: Date
         let fileSize: Int64

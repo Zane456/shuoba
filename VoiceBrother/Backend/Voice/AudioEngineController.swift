@@ -131,6 +131,9 @@ final class AudioEngineController {
     /// rest of the recording.
     var streamingPeak: Float = 0
 
+    /// Which side of the "耳机用电脑麦克风" switch the current engine was built on.
+    private var engineBypassesHeadset = false
+
     // MARK: - Audio Engine
 
     /// Pre-warm audio hardware by briefly starting and stopping the engine.
@@ -140,7 +143,7 @@ final class AudioEngineController {
     func prewarmAudioEngine() {
         // A meeting recording owns the microphone. Do not keep VoiceService's
         // background warm-up tap alive while the meeting mic engine is active.
-        guard voice?.keyboardListenerRef?.isMeetingActive != true else {
+        guard voice?.isMeetingActive != true else {
             debugLog("Pre-warm skipped — meeting recording owns the microphone")
             return
         }
@@ -183,7 +186,8 @@ final class AudioEngineController {
         // Engine reuse path: if a previous recording's keep-alive timer is still
         // holding the engine open (warm SCO link with AirPods, for example), reuse
         // it instead of paying the cold-start cost again.
-        if let existing = audioEngine, existing.isRunning {
+        let bypassesHeadset = Self.builtInMicOverride() != nil
+        if let existing = audioEngine, existing.isRunning, bypassesHeadset == engineBypassesHeadset {
             engineKeepAliveTimer?.invalidate()
             engineKeepAliveTimer = nil
             engineWarmKept = false
@@ -387,7 +391,10 @@ final class AudioEngineController {
         // HAL round-trip that can stall on a busy coreaudiod. Off the main
         // thread for the same reason as the inputNode query above.
         try await Task.detached(priority: .userInitiated) { try engine.start() }.value
+        // A device-change rebuild may have finished meanwhile; its tap would double the audio.
+        if audioEngine != nil { stopAudioEngineImmediately() }
         self.audioEngine = engine
+        engineBypassesHeadset = bypassesHeadset
 
         // Listen for configuration changes (e.g. WeChat ends a call → device flips
         // back to default sample rate). AVAudioEngine stops itself on this event,

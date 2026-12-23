@@ -13,6 +13,9 @@ enum TextInjector {
     /// that stale text as the user's "original clipboard". Otherwise the
     /// pollution propagates: next paste reads back the previous transcription.
     private static var lastInjectedChangeCount: Int?
+    /// The user's own clipboard, waiting to be put back. Carried over when the next
+    /// sentence is injected before that happened.
+    private static var pendingRestore: [[NSPasteboard.PasteboardType: Data]] = []
 
     // MARK: - Public API
 
@@ -33,17 +36,16 @@ enum TextInjector {
         let pb = NSPasteboard.general
 
         // 1. Save current clipboard content (only if preserving).
-        // Pollution guard: if the clipboard still holds our previous injection
-        // (changeCount unchanged since last write), the user's real original
-        // is gone — skip the save so we don't restore the previous
-        // transcription on top of this one.
+        // If the clipboard still holds our previous injection, the user's original
+        // is the one saved back then.
         let clipboardIsOurStaleInjection = lastInjectedChangeCount.map { $0 == pb.changeCount } ?? false
         let savedItems: [[NSPasteboard.PasteboardType: Data]]
         if preserveClipboard && !clipboardIsOurStaleInjection {
             savedItems = saveClipboard(pb)
         } else {
-            savedItems = []
+            savedItems = pendingRestore
         }
+        pendingRestore = savedItems
 
         // 2. Write text to clipboard, then snapshot changeCount AFTER the write.
         // We compare against this post-write count to detect external clobbers,
@@ -95,15 +97,19 @@ enum TextInjector {
             // meantime. Comparing against postWriteChangeCount catches both the
             // focused app's own clipboard managers and concurrent app writes.
             guard pb.changeCount == postWriteChangeCount else {
-                // Someone else already wrote — clipboard is no longer "our"
-                // injection, so the next call shouldn't treat it as stale.
-                lastInjectedChangeCount = nil
+                // A newer injection restores for both of us. Anyone else's write is
+                // the user's new clipboard; the next call must save it.
+                if lastInjectedChangeCount == postWriteChangeCount {
+                    lastInjectedChangeCount = nil
+                    pendingRestore = []
+                }
                 return
             }
             restoreClipboard(pb, savedItems: savedItems)
             // Restore advanced changeCount; clear sentinel so the next call's
             // pollution guard doesn't false-positive on the restored content.
             lastInjectedChangeCount = nil
+            pendingRestore = []
         }
     }
 

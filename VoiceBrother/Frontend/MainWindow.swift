@@ -146,8 +146,13 @@ struct MainWindow: View {
             windowFocused = true
             AppDelegate.closeMainWindowIfLaunchedHidden()
         }
-        .onChange(of: permissionManager.status) { _, newStatus in
-            if newStatus.voiceReady, voiceService.state.isIdle {
+        .onChange(of: permissionManager.status) { oldStatus, newStatus in
+            // The key listener can only be built with the permission in place.
+            if newStatus.accessibility, !oldStatus.accessibility {
+                voiceService.startKeyboardListener()
+            }
+            // Only when it just became possible: dictation the user turned off stays off.
+            if newStatus.voiceReady, !oldStatus.voiceReady, voiceService.state.isIdle {
                 voiceService.start()
             }
             // Do NOT re-open onboarding here — once the user has dismissed it,

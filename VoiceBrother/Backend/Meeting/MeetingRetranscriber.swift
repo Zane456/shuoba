@@ -72,14 +72,14 @@ enum MeetingRetranscriber {
         let meetingStart = options.meetingStartDate ?? Date()
         // Incremental flush helper — write what we have so a mid-run crash
         // still leaves a usable partial transcript on disk.
-        func flushToDisk() {
+        func flushToDisk() throws {
             let md = renderMarkdown(
                 segments: segments,
                 totalDurationSec: totalDurationSec,
                 meetingStartDate: meetingStart,
                 language: options.language
             )
-            try? md.write(toFile: options.outputMarkdownPath, atomically: true, encoding: .utf8)
+            try md.write(toFile: options.outputMarkdownPath, atomically: true, encoding: .utf8)
         }
 
         while cursor < samples.count {
@@ -145,7 +145,7 @@ enum MeetingRetranscriber {
 
                 segmentsSinceFlush += 1
                 if segmentsSinceFlush >= flushEvery {
-                    flushToDisk()
+                    try? flushToDisk()  // partial copy; the final write reports
                     segmentsSinceFlush = 0
                 }
 
@@ -160,7 +160,7 @@ enum MeetingRetranscriber {
 
         // 4. Final flush — render markdown with paragraph soft-merging similar
         // to MeetingService.
-        flushToDisk()
+        try flushToDisk()
         print("\(logPrefix) wrote markdown -> \(options.outputMarkdownPath)")
 
         // Release the model (Qwen3ASRModel.unload is the polite cleanup)

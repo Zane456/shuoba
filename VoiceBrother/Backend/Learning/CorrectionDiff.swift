@@ -55,10 +55,16 @@ enum CorrectionDiff {
         // span — a 1-char literal replace would corrupt every other word.
         // The borrowed characters come from the common prefix/suffix, so they
         // are identical on both sides and the from→to mapping stays valid.
-        while prefix > 0, isWordChar(o[prefix - 1]) {
+        // Only when the change really splits a word: a CJK change that merely
+        // touches one ("GLM质朴" → "GLM智谱") stays as narrow as it is.
+        func isWord(_ chars: [Character], at i: Int) -> Bool {
+            chars.indices.contains(i) && isWordChar(chars[i])
+        }
+        while prefix > 0, isWordChar(o[prefix - 1]), isWord(o, at: prefix) || isWord(c, at: prefix) {
             prefix -= 1
         }
-        while suffix > 0, isWordChar(o[o.count - suffix]) {
+        while suffix > 0, isWordChar(o[o.count - suffix]),
+              isWord(o, at: o.count - suffix - 1) || isWord(c, at: c.count - suffix - 1) {
             suffix -= 1
         }
 
@@ -67,6 +73,9 @@ enum CorrectionDiff {
 
         // Pure insertion or deletion — not a reliable replacement rule.
         guard !from.isEmpty, !to.isEmpty else { return nil }
+        // A rule with a space at its edge would also delete or add that space.
+        guard from == from.trimmingCharacters(in: .whitespacesAndNewlines),
+              to == to.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         // Too short to replace safely (e.g. a single CJK homophone), or too
         // long to be a term correction rather than a sentence rewrite.
         guard from.count >= minFrom else { return nil }

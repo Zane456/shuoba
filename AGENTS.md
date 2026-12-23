@@ -92,7 +92,7 @@ Phase 4:  增强功能               ← 菜单栏、录音历史等
 
 ### 跨服务耦合（已收敛到 Protocol，2026-07-03 重构）
 
-原 `voiceService?.keyboardListenerRef?.isMeetingActive` 穿透已消除：MeetingService 一律走 `voiceService?.setMeetingActive(_:)`（VoiceServiceProtocol 方法，内部仍是锁保护）。`keyboardListenerRef` getter 仅 VoiceService 自用。
+原 `voiceService?.keyboardListenerRef?.isMeetingActive` 穿透已消除：MeetingService 一律走 `voiceService?.setMeetingActive(_:)`（VoiceServiceProtocol 方法），状态存在 VoiceService，不存在监听器上，因为监听器会被重建。
 ASR engine 不再共享——会议按 `meetingASRModel` 配置加载自己的 Qwen 实例，结束即 `unload()`。
 
 ### 服务内部结构（2026-07-03 重构后：facade + 协作者）
@@ -123,7 +123,7 @@ ASR engine 不再共享——会议按 `meetingASRModel` 配置加载自己的 Q
 ### 修改守则
 
 1. **改共享组件前**：先 grep 所有消费方，确认修改不会破坏它们
-2. **改 VoiceService 内部结构前**：跨服务只剩 `setMeetingActive(_:)` 协议方法一条通道（keyboardListenerRef 穿透已消除，ASR engine 已不再共享）
+2. **改 VoiceService 内部结构前**：跨服务只剩 `setMeetingActive(_:)` 协议方法一条通道（ASR engine 已不再共享）
 3. **改 RecordingOverlayPanel 的 show/hide 逻辑前**：注意动画 completionHandler 的异步竞态（见已知问题）
 4. **改 Protocol 接口**：前后端必须同步更新，编译验证
 5. **改 Types/枚举**：全局搜索所有 switch/case，确认无遗漏
@@ -326,6 +326,20 @@ locale 表用 `zh-CN` 不用 `zh-Hans`：后者在 SFSpeechRecognizer 里会解�
 4. 会议混音只走 `MeetingMixer`。两路长度不等时留到下一轮，别补静音；增益慢速跟随，别逐窗归一化（会把底噪放到人声大小）；外放时麦克风里主要是对方声音就关掉麦克风。模拟对话错字率：戴耳机 22.2% → 5.6%，外放 11.8～14.5% → 4.6～4.8%。
 5. 麦克风启动报 `2003329396`：先查 `coreaudiod` 日志有没有 `mlock failed`，那是整机锁定内存快到上限（别的程序占了显存），不是麦克风被占用。`log` 要写 `/usr/bin/log`，zsh 有同名内建。
 6. `--retranscribe` 默认模型必须是本机已有的，否则会静默下载几 GB。
+
+### 全面审查（2026-12-24）
+**红线：**
+1. 按键监听常驻，和听写开关无关（双 ⌘ 录音靠它）。`VoiceService.stop()` 不许销毁它；听写关着或会议中靠 `isDictationSuppressed` 放行按键。改触发键、重新授权辅助功能后调 `startKeyboardListener()` 重建，不用重载模型。
+2. ITN 的数学符号只在两侧都是数字或变量时转换，「平方 / 次方 / 大于 / 点 / 整 / 十分」都是日常词（旧版 `水平方向→水²向`、`第二次方案→第²案`）。拿不准就不转。
+3. 剪贴板恢复要沿用上一句存下的原内容（`pendingRestore`），连说时第二句读到的是自己写的字。
+4. 误识别过滤只认完整提示词或至少 3 个热词，否则单说一个术语会整句消失。
+5. 按住触发键 1 秒内按了别的键算快捷键，取消录音；之后算误碰。自己模拟的按键带 pid，不算。
+6. 浮窗 `hide()` 后立刻 `showBriefMessage` 时 `alphaValue` 仍读到 1，必须总是重新播放淡入。
+7. 写会议文件只用会抛错的 `FileHandle` 接口。旧接口抛 ObjC 异常，主线程从此卡死（实测）。
+8. 录屏已开始写就不删 `.mov`，失败也留分片。开着录屏时没有语音也保留全部文件。
+9. 摘要期间 `state` 已是 `.idle`，要看 `isSummarizing`。夜间脚本看标记文件 `VoiceBrother/summarizing`，超过 30 分钟视为残留。
+10. 用户撤销的学习规则记在 `learning/rejected_rules.json`，Swift 和夜间脚本两侧都要过滤。
+11. 重启 App 走 `PermissionManager.relaunchApp`，旧进程退出后才拉起新的，否则取消退出会留下两个实例。
 
 ### 术语模式（`ASRModel.terms`，2026-12-22 接入）
 `MoYoYoTech/Qwen3-ASR-1.7B-TermFT-MLX-8bit`，speech-swift 0.0.7 按名字识别规格，直接能加载。90 条合成语音实测（带 App 热词）：0.6B 错字率 7.5% / 术语 72%，原版 1.7B 6.1% / 77%，术语模式 **3.2% / 87%**，中位耗时 108 / 234 / 344 ms。

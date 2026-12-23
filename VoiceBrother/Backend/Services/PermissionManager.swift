@@ -18,11 +18,24 @@ final class PermissionManager: ObservableObject, PermissionManagerProtocol {
     /// the deny→grant transition that triggers the relaunch banner.
     private let screenRecordingAtLaunch: Bool
 
+    /// Set only while `relaunchApp` is asking the app to quit.
+    private var relaunchOnExit = false
+    private var observers: [NSObjectProtocol] = []
+
     // MARK: - Init
 
     init() {
         self.screenRecordingAtLaunch = CGPreflightScreenCaptureAccess()
         recheckAll()
+
+        let center = NotificationCenter.default
+        // Permissions are changed in System Settings, i.e. while we are not active.
+        observers = [
+            center.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                               object: nil, queue: .main) { [weak self] _ in self?.recheckAll() },
+            center.addObserver(forName: NSApplication.willTerminateNotification,
+                               object: nil, queue: nil) { [weak self] _ in self?.launchAfterExit() },
+        ]
     }
 
     // MARK: - PermissionManagerProtocol
@@ -107,17 +120,30 @@ final class PermissionManager: ObservableObject, PermissionManagerProtocol {
     /// denied → granted, because the existing process can't create capture
     /// streams even though preflight now returns true.
     func relaunchApp() {
-        guard let bundlePath = Bundle.main.bundlePath as String? else {
+        // Not from a main-queue block: the quit confirmation would stall that queue,
+        // and the recording it asks about with it.
+        RunLoop.main.perform { [self] in
+            // A sheet (onboarding) would otherwise refuse the quit without a word.
+            for window in NSApp.windows { window.preventsApplicationTerminationWhenModal = false }
+            relaunchOnExit = true
             NSApp.terminate(nil)
-            return
+            // Only reached when the quit was cancelled.
+            relaunchOnExit = false
         }
+    }
+
+    /// Starts a helper that waits for this process to be gone, then opens the app
+    /// again. Never two instances at once.
+    private func launchAfterExit() {
+        guard relaunchOnExit else { return }
         let task = Process()
-        task.launchPath = "/usr/bin/open"
-        task.arguments = ["-n", bundlePath]
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // `open` right after an exit can fail with -600, hence the retries.
+        task.arguments = ["-c", """
+            while kill -0 "$0" 2>/dev/null; do sleep 0.2; done
+            for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.5; /usr/bin/open "$1" && break; done
+            """, String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundlePath]
         try? task.run()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            NSApp.terminate(nil)
-        }
     }
 
     // MARK: - Private

@@ -397,6 +397,7 @@ final class OpenAIWhisperASREngine: ASREngineProtocol {
     private let baseURL: String
     private let model: String
     private let timeout: TimeInterval
+    private(set) var lastError: String?
 
     init(apiKey: String, baseURL: String, model: String, timeout: TimeInterval = 45) {
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -406,6 +407,7 @@ final class OpenAIWhisperASREngine: ASREngineProtocol {
     }
 
     func transcribe(audio: [Float], sampleRate: Int, language: String?, context: String?) -> String {
+        lastError = nil
         guard !apiKey.isEmpty else {
             NSLog("[OpenAIWhisperASR] Missing API key")
             return ""
@@ -478,10 +480,12 @@ final class OpenAIWhisperASREngine: ASREngineProtocol {
         if semaphore.wait(timeout: .now() + timeout + 5) == .timedOut {
             task.cancel()
             NSLog("[OpenAIWhisperASR] Request timed out")
+            lastError = "云端识别超时"
             return ""
         }
         if let requestError {
             NSLog("[OpenAIWhisperASR] %@", requestError)
+            lastError = requestError.hasPrefix("HTTP 401") ? "云端识别的 API Key 无效" : "云端识别连接失败"
         }
         return resultText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
