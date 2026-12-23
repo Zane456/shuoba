@@ -180,7 +180,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             voiceService?.startKeyboardListener()
             if AXIsProcessTrusted(), AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
-                voiceService?.start()
+                voiceService?.autoStart()
             }
         }
     }

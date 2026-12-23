@@ -314,6 +314,22 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         }
     }
 
+    var startsWithoutDownload: Bool {
+        configManager.asrProviderType == "cloud"
+            || ModelStore.isInstalled(ASRModel(rawValue: configManager.model) ?? .large)
+    }
+
+    /// Start on the app's own initiative. A missing model is reported, not fetched;
+    /// `start()` behind a button downloads it.
+    func autoStart() {
+        guard state.isIdle else { return }
+        if startsWithoutDownload {
+            start()
+        } else if configManager.onboardingDone {
+            state = .error("识别模型尚未下载")
+        }
+    }
+
     private func startAppleASR() async throws {
         let gen = startGeneration
         // Request speech recognition authorization
@@ -326,6 +342,24 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         guard authStatus == .authorized else {
             state = .error("需要语音识别权限")
             return
+        }
+
+        // macOS 26 and later fetch the language on their own; before that it takes the
+        // user, in the dictation settings.
+        let hint = configManager.voiceInputLanguage.asrLanguageHint
+        let isModern = await AppleASREngine.modernAssetInstalled(forLanguage: hint)
+        guard gen == startGeneration else { return }
+        if isModern == false {
+            downloadProgress = nil
+            state = .downloading
+            do {
+                try await AppleASREngine.installModernAsset(forLanguage: hint)
+            } catch {
+                guard gen == startGeneration else { return }
+                state = .error("系统语音模型下载失败，请检查网络后重试")
+                return
+            }
+            guard gen == startGeneration else { return }
         }
 
         state = .loading
@@ -341,7 +375,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         // not a hard-coded zh-Hans, so English/Japanese users aren't blocked by a missing
         // Chinese asset they never use.
         let inputLanguage = configManager.voiceInputLanguage
-        if !engine.isLanguageReady(inputLanguage.asrLanguageHint) {
+        if isModern == nil, !engine.isLanguageReady(inputLanguage.asrLanguageHint) {
             state = .error("\(inputLanguage.displayName)语音模型未就绪，请在「系统设置 → 键盘 → 听写」中添加\(inputLanguage.displayName)后重试")
             return
         }

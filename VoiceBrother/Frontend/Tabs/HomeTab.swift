@@ -72,7 +72,7 @@ struct HomeTab: View {
                 .font(.vbBody)
                 .foregroundColor(theme.sky.ink.opacity(0.88))
             if voiceService.state.isIdle {
-                Button(isProblem ? "重试" : "开启听写") { voiceService.start() }
+                Button(!voiceService.startsWithoutDownload ? "下载模型" : isProblem ? "重试" : "开启听写") { voiceService.start() }
                     .buttonStyle(CodexPrimaryButtonStyle())
                     .disabled(!permissionManager.status.voiceReady)
                     .padding(.top, 4)
@@ -95,7 +95,7 @@ struct HomeTab: View {
             guard let p = voiceService.downloadProgress else { return "正在下载模型" }
             return "正在下载模型 \(p.percentageText)"
         case .stopped: return "听写已关闭"
-        case .error: return "听写出错"
+        case .error: return voiceService.startsWithoutDownload ? "听写出错" : "缺少识别模型"
         }
     }
 

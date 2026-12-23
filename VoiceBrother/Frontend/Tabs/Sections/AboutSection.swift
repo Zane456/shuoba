@@ -39,13 +39,7 @@ struct AboutSection: View {
         }
     }
 
-    /// Minor version auto-increments by 1 every 7 days since the baseline,
-    /// patch is the day within that week. Baseline: 2026-04-22 is 1.0.0.
-    private static let currentVersion: String = {
-        let calendar = Calendar(identifier: .gregorian)
-        let baseline = DateComponents(calendar: calendar,
-                                      year: 2026, month: 4, day: 22).date!
-        let days = max(0, calendar.dateComponents([.day], from: baseline, to: Date()).day ?? 0)
-        return "1.\(days / 7).\(days % 7)"
-    }()
+    /// Stamped by scripts/package.sh.
+    private static let currentVersion =
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
 }

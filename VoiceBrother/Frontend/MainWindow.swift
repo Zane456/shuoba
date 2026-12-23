@@ -96,10 +96,9 @@ struct MainWindow: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
 
-                    // Persistent banner: any missing permission floats at the bottom of
-                    // every tab so the user can never get stuck on a non-General
-                    // page wondering why nothing works.
-                    if !permissionManager.status.allGranted {
+                    // Persistent banner on every tab while dictation can't work. Screen
+                    // Recording only matters for recordings, so only 录音 asks for it.
+                    if needsPermissionBanner {
                         permissionBanner
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
@@ -107,7 +106,7 @@ struct MainWindow: View {
                 .frame(width: max(geometry.size.width - Self.sidebarWidth - 40, 0))
                 .padding(20)
             }
-            .animation(.easeInOut(duration: 0.25), value: permissionManager.status.allGranted)
+            .animation(.easeInOut(duration: 0.25), value: needsPermissionBanner)
         }
         .background(theme.windowBackground.ignoresSafeArea())
         .ignoresSafeArea()
@@ -152,9 +151,7 @@ struct MainWindow: View {
                 voiceService.startKeyboardListener()
             }
             // Only when it just became possible: dictation the user turned off stays off.
-            if newStatus.voiceReady, !oldStatus.voiceReady, voiceService.state.isIdle {
-                voiceService.start()
-            }
+            if newStatus.voiceReady, !oldStatus.voiceReady { voiceService.autoStart() }
             // Do NOT re-open onboarding here — once the user has dismissed it,
             // the permission banner is the path back to the system settings.
         }
@@ -169,9 +166,7 @@ struct MainWindow: View {
         .onChange(of: showOnboarding) { _, isShowing in
             if !isShowing {
                 windowFocused = true
-                if voiceService.state.isIdle {
-                    voiceService.start()
-                }
+                voiceService.autoStart()
             }
         }
         .sheet(isPresented: $showOnboarding) {
@@ -182,7 +177,12 @@ struct MainWindow: View {
         }
     }
 
-    // MARK: - Permission Banner (persistent, all tabs)
+    // MARK: - Permission Banner
+
+    private var needsPermissionBanner: Bool {
+        let status = permissionManager.status
+        return !status.voiceReady || (selectedTab == .meeting && !status.screenRecording)
+    }
 
     private var permissionBanner: some View {
         HStack(spacing: 10) {

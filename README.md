@@ -150,8 +150,8 @@ shuoba/
 │       ├── research.py                                  # 调研脚本
 │       └── uninstall.sh                                 # 卸载
 ├── scripts/                                             # 构建和测试脚本
-│   ├── package-for-friend.sh                            # 打包成可直接安装的压缩包
-│   ├── patch-speech-swift.sh                            # 模型已下载时跳过联网检查
+│   ├── package.sh                                       # 打出完整版和轻量版安装包
+│   ├── patch-speech-swift.sh                            # 让识别库优先使用自带和已下载的模型
 │   └── test-text.sh                                     # 运行文本处理测试
 ├── specs/                                               # 设计文档
 │   └── 2026-07-09-doubao-style-asr-learning-propose.md  # 自动纠错的设计方案
@@ -257,6 +257,7 @@ shuoba/
 │   │   ├── AppConfig.swift                              # 全部设置项和默认值
 │   │   ├── DebugLog.swift                               # 运行日志
 │   │   ├── DockIconController.swift                     # 程序坞图标的深浅切换
+│   │   ├── ModelStore.swift                             # 模型是否已在本机，适合哪个模型
 │   │   ├── OverlayPresenting.swift                      # 浮窗接口
 │   │   ├── Protocols.swift                              # 服务接口
 │   │   ├── SkyPalette.swift                             # 各时段的天空配色

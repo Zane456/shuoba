@@ -1,5 +1,5 @@
 #!/bin/bash
-# 给 SPM checkout 里的 speech-swift 打 cache-fast-path 补丁。
+# 给 SPM checkout 里的 speech-swift 打两个补丁：cache-fast-path、优先用 App 自带模型。
 #
 # 为什么：原版 downloadWeights 每次都调 hub.snapshot()，模型已完整缓存时仍向
 # HuggingFace 发 6+ 次 HEAD 请求验证 etag，国内网络下冷启动多等 5-30 秒。
@@ -20,11 +20,6 @@ if [[ ! -f "$TARGET" ]]; then
     exit 1
 fi
 
-if grep -q "VoiceBrother local patch" "$TARGET"; then
-    echo "patch-speech-swift: 已打过，跳过"
-    exit 0
-fi
-
 # SPM 把 checkout 文件标记为只读
 chmod u+w "$TARGET"
 
@@ -43,7 +38,9 @@ fastpath = '''    ) async throws {
         // the model is fully cached — 5-30 s extra on slow networks. HF only
         // writes .metadata files after a complete committed download, so
         // their presence (plus config + weights) proves the cache is whole.
-        if isLocalCacheComplete(directory: directory, additionalFiles: additionalFiles) {
+        // Models shipped inside the app are whole, and the app is read-only.
+        if directory.path.hasPrefix(Bundle.main.bundlePath + "/")
+            || isLocalCacheComplete(directory: directory, additionalFiles: additionalFiles) {
             progressHandler?(1.0)
             return
         }
@@ -72,11 +69,28 @@ helper = '''    // ── VoiceBrother local patch: cache fast-path helper ─�
 
     // MARK: - Security Helpers (kept for backward compat + security tests)'''
 
-for name, anchor in [("fast-path", anchor_fastpath), ("helper", anchor_helper)]:
-    if src.count(anchor) != 1:
-        sys.exit(f"ERROR: {name} 锚点匹配 {src.count(anchor)} 次（应为 1）——上游改了 HuggingFaceDownloader.swift，补丁需人工重新移植")
+anchor_bundled = '''    public static func getCacheDirectory(for modelId: String, cacheDirName: String = "qwen3-speech") throws -> URL {
+'''
 
-src = src.replace(anchor_fastpath, fastpath).replace(anchor_helper, helper)
+bundled = anchor_bundled + '''        // ── VoiceBrother local patch: models shipped inside the app ────
+        if let own = Bundle.main.resourceURL?.appendingPathComponent("Models/" + modelId, isDirectory: true),
+           FileManager.default.fileExists(atPath: own.appendingPathComponent("config.json").path) {
+            return own
+        }
+        // ── end VoiceBrother local patch ────────────────────────────────
+'''
+
+for name, marker, anchor, patched in [
+    ("fast-path", "Bundle.main.bundlePath", anchor_fastpath, fastpath),
+    ("helper", "func isLocalCacheComplete", anchor_helper, helper),
+    ("bundled", "models shipped inside the app", anchor_bundled, bundled),
+]:
+    if marker in src:
+        continue
+    if src.count(anchor) != 1:
+        sys.exit(f"ERROR: {name} 锚点匹配 {src.count(anchor)} 次（应为 1）——上游改了 HuggingFaceDownloader.swift，或打过旧版补丁。先删掉该 checkout 重新 resolve，仍失败再人工移植")
+    src = src.replace(anchor, patched)
+    print(f"patch-speech-swift: {name} 已写入")
 open(path, "w").write(src)
-print("patch-speech-swift: 补丁已写入")
+print("patch-speech-swift: 完成")
 PYEOF

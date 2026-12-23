@@ -99,6 +99,7 @@
 		CB91BF3A9071A99C197CE9EB /* AudioEngineController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0F4C296433DF59B68D721A /* AudioEngineController.swift */; };
 		CF5947164364060AE72BDDE7 /* VoiceHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 680F78A1244F04E131C795FF /* VoiceHistoryView.swift */; };
 		D71A8CE1641AA98200A0127E /* CorrectionLearningEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 782DB3D201D113D7E9EB3FF3 /* CorrectionLearningEngine.swift */; };
+		D986BAAC78A0E485B625EBEA /* ModelStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF68D7F8F024CCD53F4A97B2 /* ModelStore.swift */; };
 		DFCE4150BF526871938CEBAC /* Qwen3Chat in Frameworks */ = {isa = PBXBuildFile; productRef = B98100A0333E9C9B14C8056E /* Qwen3Chat */; };
 		E4F17FE96DA5015B3489CCFE /* SkyPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = 989A9D18BA164F7950EE51F5 /* SkyPalette.swift */; };
 		E83F3C86783D991A0D3589BB /* StatusBarIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB3CFE433E400BEC9CB639D1 /* StatusBarIcon.swift */; };
@@ -214,6 +215,7 @@
 		F531666E63C9194A579EEA15 /* VoiceHistoryView+Data.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VoiceHistoryView+Data.swift"; sourceTree = "<group>"; };
 		FCA68001D049DCFB4EE27FA8 /* KeyboardListener.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardListener.swift; sourceTree = "<group>"; };
 		FF2D14A6F964D5F86A56270F /* MLXMemoryGovernor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MLXMemoryGovernor.swift; sourceTree = "<group>"; };
+		FF68D7F8F024CCD53F4A97B2 /* ModelStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelStore.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -293,6 +295,7 @@
 				CBC1983230B04D8175051312 /* AppConfig.swift */,
 				0B3F6F6AFE960B0DC3672A7E /* DebugLog.swift */,
 				E9F5391FFF915E33189CF5A2 /* DockIconController.swift */,
+				FF68D7F8F024CCD53F4A97B2 /* ModelStore.swift */,
 				D30ECE240C56453E40F8D2EC /* OverlayPresenting.swift */,
 				95FFF5C2E04D7A8BE6BF5081 /* Protocols.swift */,
 				989A9D18BA164F7950EE51F5 /* SkyPalette.swift */,
@@ -579,6 +582,7 @@
 				44880E58AE007685CB013D4D /* MeetingTranscriptWriter.swift in Sources */,
 				883D627EDF88B60036442BB2 /* MenuBarController.swift in Sources */,
 				2CE7725710C70A12CD80391C /* ModelOptionRow.swift in Sources */,
+				D986BAAC78A0E485B625EBEA /* ModelStore.swift in Sources */,
 				31FCD2123930A08D1F90862F /* MonoTextExtension.swift in Sources */,
 				B4FD67B4D93E87791C24863C /* OnboardingView.swift in Sources */,
 				942A13E5990A8E2DB7821362 /* OverlayPresenting.swift in Sources */,

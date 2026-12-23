@@ -20,7 +20,8 @@ final class AppleASREngine: ASREngineProtocol {
     /// on-device asset isn't installed. SFSpeechRecognizer cannot auto-detect
     /// across languages, so auto-detect meetings fall back to this — Chinese
     /// when available, otherwise the first of English/Japanese that is.
-    private let defaultRecognizer: SFSpeechRecognizer
+    /// nil only when `SpeechTranscriber` does the work.
+    private let defaultRecognizer: SFSpeechRecognizer?
 
     /// Maps MeetingLanguage's `asrLanguageHint` values to BCP-47 locale IDs.
     /// Use the exact identifiers both Speech APIs publish. "zh-Hans" resolves to
@@ -70,7 +71,10 @@ final class AppleASREngine: ASREngineProtocol {
         // still be able to run. VoiceService's per-language preflight surfaces a
         // precise error if the *selected* language specifically is missing —
         // returning nil here would mislabel that as "device unsupported".
-        guard let fallback = built["Chinese"] ?? built["English"] ?? built["Japanese"] else {
+        let fallback = built["Chinese"] ?? built["English"] ?? built["Japanese"]
+        var hasModern = false
+        if #available(macOS 26.0, *) { hasModern = SpeechTranscriber.isAvailable }
+        guard fallback != nil || hasModern else {
             NSLog("[AppleASREngine] No on-device recognizer available — engine init failed. Open System Settings → 键盘 → 听写 to add a dictation language.")
             return nil
         }
@@ -116,8 +120,7 @@ final class AppleASREngine: ASREngineProtocol {
         // Pick the recognizer for the requested language. nil (auto-detect) or
         // an unmapped language falls back to `defaultRecognizer` — SFSpeechRecognizer
         // can't auto-detect, so a specific 会议语言 must be chosen for ja/en.
-        let recognizer = recognizers[language ?? ""] ?? defaultRecognizer
-        guard recognizer.isAvailable else {
+        guard let recognizer = recognizers[language ?? ""] ?? defaultRecognizer, recognizer.isAvailable else {
             NSLog("[AppleASREngine] Recognizer not available — skipping transcribe. Likely cause: on-device language asset missing for the selected 会议语言.")
             return ""
         }
@@ -255,6 +258,24 @@ final class AppleASREngine: ASREngineProtocol {
         return await isAssetInstalled(for: Locale(identifier: localeID))
     }
 
+    /// Downloads the language's model (hundreds of MB) and waits for it.
+    static func installModernAsset(forLanguage hint: String) async throws {
+        guard #available(macOS 26.0, *) else { return }
+        try await installAsset(for: Locale(identifier: localeForLanguage[hint] ?? "zh-CN"))
+    }
+
+    /// Reserves the locale too, so the system doesn't purge the asset afterwards.
+    @available(macOS 26.0, *)
+    private static func installAsset(for locale: Locale) async throws {
+        let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            NSLog("[AppleASREngine] Downloading SpeechTranscriber asset for %@ …", locale.identifier)
+            try await request.downloadAndInstall()
+            NSLog("[AppleASREngine] SpeechTranscriber asset for %@ installed.", locale.identifier)
+        }
+        try await AssetInventory.reserve(locale: locale)
+    }
+
     /// `SpeechTranscriber.installedLocales` is the only reliable readiness signal.
     /// `AssetInventory.status(forModules:)` reports `.supported` even for the
     /// already-installed zh-CN (it also factors in locale *reservation*), so using
@@ -268,7 +289,6 @@ final class AppleASREngine: ASREngineProtocol {
 
     /// Kicks off the (hundreds-of-MB) asset download once per locale per launch and
     /// returns immediately — a press-to-talk turn must never block on a download.
-    /// Also reserves the locale so the system doesn't purge the asset afterwards.
     @available(macOS 26.0, *)
     private static func requestAssetInstall(for locale: Locale, localeID: String) {
         assetLock.lock()
@@ -278,13 +298,7 @@ final class AppleASREngine: ASREngineProtocol {
 
         Task.detached {
             do {
-                let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
-                if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                    NSLog("[AppleASREngine] Downloading SpeechTranscriber asset for %@ …", localeID)
-                    try await request.downloadAndInstall()
-                    NSLog("[AppleASREngine] SpeechTranscriber asset for %@ installed.", localeID)
-                }
-                try await AssetInventory.reserve(locale: locale)
+                try await installAsset(for: locale)
             } catch {
                 // Keep the flag set — retrying on every recording would hammer the
                 // network. Legacy recognition keeps working in the meantime.

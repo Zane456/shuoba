@@ -84,7 +84,7 @@ Phase 4:  增强功能               ← 菜单栏、录音历史等
 | **SkyPalette / SkyView** | `Shared/` / `Frontend/Components/` | 主窗口、浮窗、ThemeManager | 改配色 → 全天各时段都要看 |
 | **SettingsUI** | `Frontend/Components/SettingsUI.swift` | 全部页面 | 字号、行、分组、输入框样式全在这；改一处五页都变 |
 | **ColorExtension + glassCard** | `Frontend/Components/ColorExtension.swift` | 全部页面 | 改卡片 → 全部页面 |
-| **RecordRow / ModelOptionRow / LLMSwitchRows** | `Frontend/Components/` | 首页+历史 / 语音+录制 / 语音+录制 | 两页同时变 |
+| **RecordRow / ModelOptionRow / LLMSwitchRows** | `Frontend/Components/` | 首页+历史 / 语音+录制+引导 / 语音+录制 | 两页同时变 |
 | **TextProcessor** | `Backend/Voice/TextProcessor.swift` | VoiceService、MeetingService | 改语气词过滤 → 两个服务的转写结果都变；注意：会议只用 `removeFillers`，不用替换规则 |
 | **ConfigManager** | `Backend/Services/ConfigManager.swift` | 所有 Tab 页 + VoiceService + MeetingService | 改配置项/持久化逻辑 → 全局影响 |
 | **Protocols.swift** | `Shared/Protocols.swift` | 所有 Service + 所有用 @EnvironmentObject 的 View | 改协议 = 改合同，前后端都要同步 |
@@ -301,7 +301,7 @@ locale 表用 `zh-CN` 不用 `zh-Hans`：后者在 SFSpeechRecognizer 里会解�
 12. 夜间脚本：转写不足 100 条不重挖热词；会议录制中不写入、不重启 app；设置页增删的热词由 `sync_manual_from_app()` 同步，基准是 `last_run.json` 的 `final`，所以它只能在真写入后保存。
 13. 历史清理只在有更新的记录时才执行，否则久不用后首次启动会清空全部历史。
 
-14. `package-for-friend.sh` 的安装脚本复制目录时要去掉结尾斜杠（`${d%/}`），macOS 的 `cp -R dir/ dst/` 只复制内容，模型会散落一层、App 找不到。
+14. macOS 的 `cp -R dir/ dst/` 只复制内容，模型会散落一层、App 找不到。复制模型目录看清结尾斜杠。
 15. `theme.destructive` 是文字色（深色模式下是白色），拿它当按钮底色时文字不能再写白色。
 
 ### 界面与使用逻辑（2026-12-22 重做）
@@ -340,6 +340,17 @@ locale 表用 `zh-CN` 不用 `zh-Hans`：后者在 SFSpeechRecognizer 里会解�
 9. 摘要期间 `state` 已是 `.idle`，要看 `isSummarizing`。夜间脚本看标记文件 `VoiceBrother/summarizing`，超过 30 分钟视为残留。
 10. 用户撤销的学习规则记在 `learning/rejected_rules.json`，Swift 和夜间脚本两侧都要过滤。
 11. 重启 App 走 `PermissionManager.relaunchApp`，旧进程退出后才拉起新的，否则取消退出会留下两个实例。
+
+### 安装包与首次引导（2026-12-24）
+`SIGN_IDENTITY="VoiceBubble Dev" bash scripts/package.sh` → `dist/` 下完整版（自带 0.6B）和轻量版两个 dmg。
+**红线：**
+1. 不许自动下载模型。App 自己启动听写只走 `VoiceService.autoStart()`，缺模型就提示；`start()` 只给按钮用。
+2. 自带模型在 `Contents/Resources/Models/<HF id>`，由 `patch-speech-swift.sh` 的补丁优先读取。包内只读，不许往里写。
+3. App 文件名必须是 `Voice Brother.app`，否则访达不显示「说吧」。
+4. 每次发布用同一张签名证书，换证书后用户要重新授权。
+5. 屏幕录制是可选权限，不许挡住听写的引导和测试。只有录音页提示缺它。
+6. 版本号由打包脚本写进 Info.plist，「关于」直接读。
+7. 推荐规则在 `ModelStore.recommended`，纯函数，改了要覆盖内存和空间的边界。
 
 ### 术语模式（`ASRModel.terms`，2026-12-22 接入）
 `MoYoYoTech/Qwen3-ASR-1.7B-TermFT-MLX-8bit`，speech-swift 0.0.7 按名字识别规格，直接能加载。90 条合成语音实测（带 App 热词）：0.6B 错字率 7.5% / 术语 72%，原版 1.7B 6.1% / 77%，术语模式 **3.2% / 87%**，中位耗时 108 / 234 / 344 ms。

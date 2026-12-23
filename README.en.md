@@ -150,8 +150,8 @@ shuoba/
 │       ├── research.py                                  # The research script
 │       └── uninstall.sh                                 # Uninstall
 ├── scripts/                                             # Build and test scripts
-│   ├── package-for-friend.sh                            # Packs a ready-to-install zip
-│   ├── patch-speech-swift.sh                            # Skips the online check for downloaded models
+│   ├── package.sh                                       # Builds the full and lite installers
+│   ├── patch-speech-swift.sh                            # Uses bundled and downloaded models first
 │   └── test-text.sh                                     # Runs the text processing tests
 ├── specs/                                               # Design notes
 │   └── 2026-07-09-doubao-style-asr-learning-propose.md  # Design of the correction learning
@@ -257,6 +257,7 @@ shuoba/
 │   │   ├── AppConfig.swift                              # All settings and defaults
 │   │   ├── DebugLog.swift                               # Logging
 │   │   ├── DockIconController.swift                     # Light and dark Dock icon
+│   │   ├── ModelStore.swift                             # Which models are here, which one fits
 │   │   ├── OverlayPresenting.swift                      # Overlay interface
 │   │   ├── Protocols.swift                              # Service interfaces
 │   │   ├── SkyPalette.swift                             # Sky colours by time of day

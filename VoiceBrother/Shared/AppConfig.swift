@@ -158,8 +158,8 @@ final class AppConfig: ObservableObject {
     // MARK: - Defaults
 
     static let defaultTriggerKey = "alt_r"
-    // Ship the 0.6B "fast" ASR model as default — it's what `package-for-friend.sh`
-    // preloads into the package. Defaulting to 1.7B would trigger a 2.5GB
+    // The 0.6B "fast" ASR model is the default — it's what `package.sh` puts
+    // into the full installer. Defaulting to 1.7B would trigger a 2.5GB
     // download on first launch for any fresh install.
     static let defaultModel = "Qwen/Qwen3-ASR-0.6B"
     static let defaultHotwords = ["Claude Code", "OpenRouter", "n8n", "智谱", "GLM", "Sonnet", "Opus"]
@@ -210,7 +210,7 @@ final class AppConfig: ObservableObject {
     static let defaultCloudLLMEnabled = false
 
     // Meeting ASR default — 0.6B for the same reason as `defaultModel`: it's
-    // the model preloaded by `package-for-friend.sh`, so a fresh install can
+    // the model inside the full installer, so a fresh install can
     // record a meeting without a 2.5GB download first.
     static let defaultMeetingASRModel = ASRModel.small.rawValue
 
