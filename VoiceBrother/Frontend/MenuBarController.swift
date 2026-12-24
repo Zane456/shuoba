@@ -121,12 +121,14 @@ final class MenuBarController: NSObject {
         switch voiceService.state {
         case .stopped: voiceItem.title = "开启听写"
         case .error: voiceItem.title = "重新开启听写"
+        case .downloading where !voiceService.startsWithoutDownload: voiceItem.title = "取消下载模型"
         default: voiceItem.title = "关闭听写"
         }
         switch voiceService.state {
-        case .downloading, .loading: voiceItem.isEnabled = false
+        case .downloading, .loading: voiceItem.isEnabled = !voiceService.startsWithoutDownload
         default: voiceItem.isEnabled = true
         }
+        if voiceService.state.isIdle, !voiceService.startsWithoutDownload { voiceItem.title = "下载识别模型…" }
     }
 
     /// What to do now, or what is going on.
@@ -163,8 +165,11 @@ final class MenuBarController: NSObject {
 
     @objc private func toggleVoice() {
         switch voiceService.state {
-        case .stopped, .error: voiceService.start()
-        case .ready, .recording, .transcribing: voiceService.stop()
+        case .stopped, .error:
+            // The window shows the size and has the button that downloads.
+            if voiceService.startsWithoutDownload { voiceService.start() }
+            else { MainWindowOpener.shared.showMain(page: .voice) }
+        case .ready, .recording, .transcribing, .downloading: voiceService.stop()
         default: break
         }
     }

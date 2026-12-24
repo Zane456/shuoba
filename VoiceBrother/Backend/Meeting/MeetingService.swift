@@ -51,6 +51,9 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
     /// Model load/download progress (0...1) while `state == .preparing`.
     /// nil once recording starts. Driven by `Qwen3ASRModel.fromPretrained`.
     @Published var prepareProgress: Double?
+    /// 0...1 while `downloadModel()` runs.
+    @Published private(set) var modelDownload: Double?
+    private var downloadTask: Task<Void, Never>?
 
     // MARK: - Dependencies
 
@@ -160,6 +163,7 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
         // independently of voice input. The accessor already constrains this
         // to a valid Qwen model, so there's no invalid-config case to guard.
         let meetingModel = configManager.meetingASRModel
+        guard ModelStore.isInstalled(meetingModel) else { return fail("识别模型尚未下载") }
 
         savePath = configManager.meetingSavePath
 
@@ -323,6 +327,40 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
 
     /// Meetings usually start from a hotkey with no window open, so the error has
     /// to show on screen — otherwise the user believes it is recording.
+    // MARK: - Model Download
+
+    /// Fetches the recordings' model without starting a recording.
+    func downloadModel() {
+        guard modelDownload == nil, !state.isBusy else { return }
+        state = .idle
+        modelDownload = 0
+        let id = configManager.meetingASRModel.huggingFaceId
+        downloadTask = Task { @MainActor [weak self] in
+            do {
+                let model = try await Qwen3ASRModel.fromPretrained(modelId: id) { progress, _ in
+                    Task { @MainActor in
+                        guard let self, self.modelDownload != nil else { return }
+                        self.modelDownload = min(1, progress / 0.8)   // the rest is loading
+                    }
+                }
+                model.unload()
+                MLXMemoryGovernor.reclaim()
+            } catch {
+                if !Task.isCancelled { self?.state = .error("模型下载失败，请检查网络后重试") }
+            }
+            guard !Task.isCancelled else { return }
+            self?.modelDownload = nil
+            // Dictation may have been waiting for the same model.
+            if case .error = self?.voiceService?.state { self?.voiceService?.autoStart() }
+        }
+    }
+
+    func cancelModelDownload() {
+        downloadTask?.cancel()
+        downloadTask = nil
+        modelDownload = nil
+    }
+
     private func fail(_ message: String) {
         state = .error(message)
         overlay.showBriefMessage("录音出错，\(message)", fontSize: 14, duration: 5)

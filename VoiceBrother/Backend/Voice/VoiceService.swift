@@ -273,13 +273,14 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
     /// await, so a slow model load can't install an engine the user has since
     /// switched away from.
     private var startGeneration = 0
+    private var startTask: Task<Void, Never>?
 
     func start() {
         guard state.isIdle else { return }
         startGeneration &+= 1
         let gen = startGeneration
 
-        Task { @MainActor in
+        startTask = Task { @MainActor in
             guard gen == startGeneration else { return }
             do {
                 // 1. Check permissions
@@ -309,7 +310,8 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
 
             } catch {
                 guard gen == startGeneration else { return }
-                state = .error("启动失败: \(error.localizedDescription)")
+                state = .error(startsWithoutDownload ? "启动失败: \(error.localizedDescription)"
+                                                     : "模型下载失败，请检查网络后重试")
             }
         }
     }
@@ -526,6 +528,8 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
 
     func stop() {
         startGeneration &+= 1
+        startTask?.cancel()   // ends a model download too
+        startTask = nil
         // Cancel safety timer
         safetyTimer?.invalidate()
         safetyTimer = nil
@@ -741,7 +745,9 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         let canOverlap = state == .transcribing && !(asrEngine is VolcanoASREngine)
         guard state == .ready || canOverlap, !isRecording, !isStartingEngine else {
             switch state {
-            case .error: overlay.showBriefMessage("听写出错，请打开主窗口查看")
+            case .error:
+                overlay.showBriefMessage(startsWithoutDownload ? "听写出错，请打开主窗口查看"
+                                                               : "识别模型尚未下载，请打开主窗口")
             case .downloading, .loading: overlay.showBriefMessage("模型尚未就绪，请稍候")
             default: break
             }
@@ -1152,7 +1158,8 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         case .terms: approxTotal = 2_500_000_000
         case .apple: return  // Apple has no download step
         }
-        let downloaded = Int64(progress * Double(approxTotal))
+        // speech-swift reports the download as the first 80 %.
+        let downloaded = Int64(min(1, progress / 0.8) * Double(approxTotal))
         downloadProgress = DownloadProgress(
             downloaded: downloaded,
             total: approxTotal,

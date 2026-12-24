@@ -312,7 +312,7 @@ struct MainWindow: View {
         switch voiceService.state {
         case .ready, .recording, .transcribing: return nil
         case .loading, .downloading, .stopped: return (voiceService.state.displayText, theme.textTertiary)
-        case .error: return ("听写出错", theme.statusFail)
+        case .error: return (voiceService.startsWithoutDownload ? "听写出错" : "缺少识别模型", theme.statusFail)
         }
     }
 

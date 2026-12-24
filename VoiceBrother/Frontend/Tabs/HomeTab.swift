@@ -76,6 +76,10 @@ struct HomeTab: View {
                     .buttonStyle(CodexPrimaryButtonStyle())
                     .disabled(!permissionManager.status.voiceReady)
                     .padding(.top, 4)
+            } else if voiceService.state == .downloading, !voiceService.startsWithoutDownload {
+                Button("取消下载") { voiceService.stop() }
+                    .buttonStyle(CodexPrimaryButtonStyle())
+                    .padding(.top, 4)
             }
         }
     }

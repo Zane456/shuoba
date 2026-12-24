@@ -27,6 +27,8 @@ struct MeetingTab: View {
     private var recordingControlCard: some View {
         let isPreparing = meetingService.state == .preparing
         let isWorking = meetingService.state.isBusy && !isRecording && !isPreparing
+        let isDownloading = meetingService.modelDownload != nil
+        let needsModel = !meetingService.state.isBusy && !ModelStore.isInstalled(configManager.meetingASRModel)
 
         return HStack(spacing: 18) {
             Image(systemName: isRecording ? "stop.fill" : "record.circle")
@@ -61,7 +63,12 @@ struct MeetingTab: View {
             }
             Spacer(minLength: 12)
 
-            Button(isPreparing ? "取消" : isRecording ? "停止录音" : "开始录音") { meetingService.toggle() }
+            Button(isDownloading ? "取消下载" : needsModel ? "下载模型"
+                   : isPreparing ? "取消" : isRecording ? "停止录音" : "开始录音") {
+                if isDownloading { meetingService.cancelModelDownload() }
+                else if needsModel { meetingService.downloadModel() }
+                else { meetingService.toggle() }
+            }
                 .buttonStyle(CodexPrimaryButtonStyle(minHeight: 36))
                 .disabled(isWorking)
                 .opacity(isWorking ? 0.5 : 1)
@@ -71,6 +78,7 @@ struct MeetingTab: View {
     }
 
     private var headline: String {
+        if let p = meetingService.modelDownload { return "正在下载识别模型 \(Int(p * 100))%" }
         switch meetingService.state {
         case .recording: return "正在录音"
         case .preparing:
@@ -80,6 +88,7 @@ struct MeetingTab: View {
             return "正在加载识别模型"
         case .finishing: return "正在保存"
         case .summarizing: return "正在生成摘要"
+        case .error where !ModelStore.isInstalled(configManager.meetingASRModel): return "缺少识别模型"
         case .error: return "录音出错"
         case .idle: return "录音并转为文字"
         }

@@ -17,7 +17,9 @@ struct MeetingSettingsSection: View {
                 }
             }
         }
-        .disabled(meetingService.state.isBusy)
-        .opacity(meetingService.state.isBusy ? 0.5 : 1)
+        .disabled(isLocked)
+        .opacity(isLocked ? 0.5 : 1)
     }
+
+    private var isLocked: Bool { meetingService.state.isBusy || meetingService.modelDownload != nil }
 }

@@ -377,6 +377,7 @@ struct OnboardingView: View {
                 Text(loadingText)
                     .font(.system(size: 12).monospacedDigit())
                     .foregroundColor(theme.textSecondary)
+                if !voiceService.startsWithoutDownload { LinkButton("取消") { voiceService.stop() } }
             }
         case .error(let message):
             ProblemNote(text: message)

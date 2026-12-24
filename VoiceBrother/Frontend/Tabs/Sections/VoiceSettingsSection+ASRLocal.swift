@@ -49,11 +49,11 @@ extension VoiceSettingsSection {
         .onChange(of: configManager.model) { _, newValue in
             guard newValue != previousModel else { return }
             // Also while downloading/loading, or the old choice wins when it finishes.
-            let wasRunning = !voiceService.state.isIdle
+            let wasOn = voiceService.state != .stopped
             previousModel = newValue
-            if wasRunning {
+            if wasOn {
                 voiceService.stop()
-                voiceService.start()
+                voiceService.autoStart()   // a missing model waits for the download button
             }
         }
 
@@ -68,14 +68,21 @@ extension VoiceSettingsSection {
         VStack(alignment: .leading, spacing: 0) {
             SettingsRow(title: "启用听写") {
                 StatusLine(color: asrStatusDotColor, text: asrStatusText)
-                Toggle("启用听写", isOn: Binding(
-                    get: { asrModelLoaded },
-                    set: { $0 ? voiceService.start() : voiceService.stop() }
-                ))
-                .toggleStyle(CustomToggleStyle())
-                .labelsHidden()
-                .accessibilityLabel("启用听写")
-                .disabled(!permissionManager.status.voiceReady && !asrModelLoaded)
+                if voiceService.startsWithoutDownload {
+                    Toggle("启用听写", isOn: Binding(
+                        get: { asrModelLoaded },
+                        set: { $0 ? voiceService.start() : voiceService.stop() }
+                    ))
+                    .toggleStyle(CustomToggleStyle())
+                    .labelsHidden()
+                    .accessibilityLabel("启用听写")
+                    .disabled(!permissionManager.status.voiceReady && !asrModelLoaded)
+                } else if voiceService.state.isIdle {
+                    LinkButton("下载模型") { voiceService.start() }
+                        .disabled(!permissionManager.status.voiceReady)
+                } else {
+                    LinkButton("取消下载") { voiceService.stop() }
+                }
             }
 
             if case .downloading = voiceService.state, let progress = voiceService.downloadProgress {
@@ -154,11 +161,11 @@ extension VoiceSettingsSection {
 
     var asrStatusText: String {
         switch voiceService.state {
-        case .stopped: return "未开启"
+        case .stopped: return voiceService.startsWithoutDownload ? "未开启" : "缺少模型"
         case .downloading: return "正在下载"
         case .loading: return "正在加载"
         case .ready, .recording, .transcribing: return "已就绪"
-        case .error: return "加载失败"
+        case .error: return voiceService.startsWithoutDownload ? "加载失败" : "缺少模型"
         }
     }
 
