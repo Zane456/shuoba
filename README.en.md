@@ -49,7 +49,7 @@ It also learns from you. Correct a word in the history page, and the same mistak
 | Feature | Details |
 | :--- | :--- |
 | Trigger | Left or right Command, left or right Option, Control, Shift, or a mouse side button. Press ESC to cancel |
-| Models | Fast (0.6B), Multilingual (1.7B), Chinese-English (1.7B tuned for terms, no Japanese), or Apple's built-in recognition |
+| Models | Chinese-English (Qwen3-ASR 1.7B tuned for terms, weaker on Japanese), or Apple's built-in recognition |
 | Cloud recognition | Volcengine or OpenAI Whisper, off by default |
 | Languages | Chinese, English, Japanese, with auto-detection |
 | Custom vocabulary | Names and terms the model should prefer |
@@ -66,7 +66,7 @@ It also learns from you. Correct a word in the history page, and the same mistak
 | Transcript | Split into paragraphs and saved as timestamped Markdown |
 | AI summary | Off by default. Cleans up the full text and writes a summary |
 | Screen recording | Can record the screen at the same time |
-| Re-transcribe | Run an existing recording through another model |
+| Re-transcribe | Run an existing recording through the model again |
 
 **AI providers**
 
@@ -96,7 +96,7 @@ Built with Swift, SwiftUI, MLX, Qwen3-ASR, ScreenCaptureKit and SQLite.
 
 The same recordings, recognised with two different setups. Mistakes are in **bold**.
 
-| What was said | Fast model, no vocabulary | Chinese-English model, with vocabulary |
+| What was said | Qwen3-ASR 0.6B, no vocabulary | Shuoba, with vocabulary |
 | :--- | :--- | :--- |
 | 把结果上传到 GitHub，千万不能开源 | 把结果上传到 **G T O P**，千万不能开源。 | 把结果上传到 GitHub，千万不能开源。 |
 | DeepSeek 和 Qwen 哪个更便宜 | **Deep C** 和**鲲**哪个更便宜？ | DeepSeek 和 Qwen 哪个更便宜？ |
@@ -105,7 +105,7 @@ The same recordings, recognised with two different setups. Mistakes are in **bol
 
 Results over 90 test recordings:
 
-| | Fast model, no vocabulary | Chinese-English model, with vocabulary |
+| | Qwen3-ASR 0.6B, no vocabulary | Shuoba, with vocabulary |
 | :--- | :---: | :---: |
 | Character error rate | 9.3% | **3.2%** |
 | English terms spelled correctly | 60% | **87%** |
@@ -231,7 +231,6 @@ shuoba/
 │   │   │   │   ├── AboutSection.swift                   # Permissions and version
 │   │   │   │   ├── GeneralSettingsSection.swift         # General settings
 │   │   │   │   ├── LaunchSection.swift                  # Launch at login
-│   │   │   │   ├── MeetingSettingsSection.swift         # Recording settings
 │   │   │   │   ├── VoiceSettingsSection+ASRCloud.swift  # Cloud recognition
 │   │   │   │   ├── VoiceSettingsSection+ASRLocal.swift  # Local recognition
 │   │   │   │   ├── VoiceSettingsSection+Hotwords.swift  # Hotwords
@@ -307,7 +306,7 @@ open "/Applications/Voice Brother.app"
 
 If the build reports a missing Metal Toolchain, run `xcodebuild -downloadComponent MetalToolchain` and build again.
 
-On first launch the app downloads its recognition model from Hugging Face. The default Fast model is about 680 MB. The setup guide then walks you through three permissions, and you can hold right Option and speak.
+On first launch the setup guide walks you through the permissions. Then click the download button to fetch the model from Hugging Face, about 2.5 GB, or pick Apple's built-in recognition and skip the download. After that, hold right Option and speak.
 
 | Permission | Why it is needed |
 | :--- | :--- |

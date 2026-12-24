@@ -40,7 +40,7 @@ extension VoiceSettingsSection {
     }
 
     @ViewBuilder private var localModelList: some View {
-        ForEach(Array([ASRModel.terms, .large, .small, .apple].enumerated()), id: \.element.id) { index, model in
+        ForEach(Array(ASRModel.allCases.enumerated()), id: \.element.id) { index, model in
             if index > 0 { RowDivider() }
             ModelOptionRow(model: model, isSelected: configManager.model == model.rawValue) {
                 configManager.model = model.rawValue

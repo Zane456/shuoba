@@ -84,7 +84,7 @@ Phase 4:  增强功能               ← 菜单栏、录音历史等
 | **SkyPalette / SkyView** | `Shared/` / `Frontend/Components/` | 主窗口、浮窗、ThemeManager | 改配色 → 全天各时段都要看 |
 | **SettingsUI** | `Frontend/Components/SettingsUI.swift` | 全部页面 | 字号、行、分组、输入框样式全在这；改一处五页都变 |
 | **ColorExtension + glassCard** | `Frontend/Components/ColorExtension.swift` | 全部页面 | 改卡片 → 全部页面 |
-| **RecordRow / ModelOptionRow / LLMSwitchRows** | `Frontend/Components/` | 首页+历史 / 语音+录制+引导 / 语音+录制 | 两页同时变 |
+| **RecordRow / ModelOptionRow / LLMSwitchRows** | `Frontend/Components/` | 首页+历史 / 语音+引导 / 语音+录制 | 两页同时变 |
 | **TextProcessor** | `Backend/Voice/TextProcessor.swift` | VoiceService、MeetingService | 改语气词过滤 → 两个服务的转写结果都变；注意：会议只用 `removeFillers`，不用替换规则 |
 | **ConfigManager** | `Backend/Services/ConfigManager.swift` | 所有 Tab 页 + VoiceService + MeetingService | 改配置项/持久化逻辑 → 全局影响 |
 | **Protocols.swift** | `Shared/Protocols.swift` | 所有 Service + 所有用 @EnvironmentObject 的 View | 改协议 = 改合同，前后端都要同步 |
@@ -93,7 +93,7 @@ Phase 4:  增强功能               ← 菜单栏、录音历史等
 ### 跨服务耦合（已收敛到 Protocol，2026-07-03 重构）
 
 原 `voiceService?.keyboardListenerRef?.isMeetingActive` 穿透已消除：MeetingService 一律走 `voiceService?.setMeetingActive(_:)`（VoiceServiceProtocol 方法），状态存在 VoiceService，不存在监听器上，因为监听器会被重建。
-ASR engine 不再共享——会议按 `meetingASRModel` 配置加载自己的 Qwen 实例，结束即 `unload()`。
+ASR engine 不再共享——会议加载自己的 Qwen 实例，结束即 `unload()`。
 
 ### 服务内部结构（2026-07-03 重构后：facade + 协作者）
 
@@ -195,7 +195,7 @@ ASR engine 不再共享——会议按 `meetingASRModel` 配置加载自己的 Q
 已通过 `showToken` 引用计数解决。hide 的 completionHandler 在 token 变化时 bail out，不会再把新 show 的状态擦掉。
 
 ### ✅ 已修：ASR 共享竞态（已彻底消除）
-会议不再借用 VoiceService 的 engine——`MeetingService` 按 `configManager.meetingASRModel`
+会议不再借用 VoiceService 的 engine——`MeetingService` 固定用 `ASRModel.terms`
 加载自己的 Qwen 实例（`.preparing` 状态下加载，结束时 `unload()`）。两个服务的 ASR engine
 完全独立，不存在共享竞态。MeetingService.cleanup 仍 await 自己的 `pendingTranscriptionTask`。
 
@@ -342,7 +342,7 @@ locale 表用 `zh-CN` 不用 `zh-Hans`：后者在 SFSpeechRecognizer 里会解�
 11. 重启 App 走 `PermissionManager.relaunchApp`，旧进程退出后才拉起新的，否则取消退出会留下两个实例。
 
 ### 安装包与首次引导（2026-12-24）
-`SIGN_IDENTITY="VoiceBubble Dev" bash scripts/package.sh` → `dist/` 下完整版（自带 0.6B）和轻量版两个 dmg。
+`SIGN_IDENTITY="VoiceBubble Dev" bash scripts/package.sh` → `dist/` 下完整版（自带 1.7B，约 2 GB）和轻量版两个 dmg。
 **红线：**
 1. 不许自动下载模型，用户可能在用手机流量。只有写着「下载」的按钮能触发：听写走 `VoiceService.start()`，录音走 `MeetingService.downloadModel()`。App 自己启动、换模型一律走 `autoStart()`，缺模型就提示。
 2. 自带模型在 `Contents/Resources/Models/<HF id>`，由 `patch-speech-swift.sh` 的补丁优先读取。包内只读，不许往里写。
@@ -354,10 +354,13 @@ locale 表用 `zh-CN` 不用 `zh-Hans`：后者在 SFSpeechRecognizer 里会解�
 8. `stop()` 必须取消 `startTask`，否则界面停了、后台还在下。
 9. 下载的续传和进度靠 `patch-speech-swift.sh` 给 swift-huggingface 打的补丁：原版断线从头下，大文件全程没有进度（异步下载收不到 `didWriteData`）。续传记录只在内存里，退出 App 或点取消后从头下。
 10. 测下载不用外网：`HF_ENDPOINT` 指向本机服务器，用已有模型文件，再用 `sandbox-exec` 只放行 localhost。
+11. 安装包不许带本机用户名：调试信息里有源码路径，打包脚本先 `strip` 再检查，命中就停。验证要扫二进制全文，`strings | grep` 会漏。
 
-### 术语模式（`ASRModel.terms`，2026-12-22 接入）
-`MoYoYoTech/Qwen3-ASR-1.7B-TermFT-MLX-8bit`，speech-swift 0.0.7 按名字识别规格，直接能加载。90 条合成语音实测（带 App 热词）：0.6B 错字率 7.5% / 术语 72%，原版 1.7B 6.1% / 77%，术语模式 **3.2% / 87%**，中位耗时 108 / 234 / 344 ms。
-**红线：不许给会议用。** 日语会让它陷入循环输出（真实会议片段实测），会议含日语。`ConfigManager.meetingASRModel` 已拦。
+### 唯一的本地模型（`ASRModel.terms`，2026-12-24 起）
+`MoYoYoTech/Qwen3-ASR-1.7B-TermFT-MLX-8bit`，听写和录音共用，界面叫「中英混合」。用户要求只留这一个，0.6B 和原版 1.7B 已从代码移除；另有「系统自带」（Apple）作不下载的备选，录音不能用它。
+- 旧设置里存着已移除的模型 → `ASRModel(stored:)` 归到 `terms`。
+- 90 条合成语音（带 App 热词）：0.6B 错字率 7.5% / 术语 72%，原版 1.7B 6.1% / 77%，术语模式 **3.2% / 87%**，中位耗时 108 / 234 / 344 ms。
+- 代价：真实含日语录音 5 段各 70 秒，文字比原版 1.7B 少约 18%，偶尔循环输出。要改善日语就把原版 1.7B 加回来给录音用。
 
 ## 注意事项
 

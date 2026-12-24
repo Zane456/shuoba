@@ -21,7 +21,7 @@ enum MeetingRetranscribeLauncher {
             print("[Retranscribe] Usage: --retranscribe <wav> <language> <output_md> [model_id]")
             exit(2)
         }
-        let modelId = rest.count >= 4 ? rest[3] : "aufklarer/Qwen3-ASR-1.7B-MLX-4bit"
+        let modelId = rest.count >= 4 ? rest[3] : ASRModel.terms.huggingFaceId
         // Treat "Auto", "auto", "" or "-" as nil so the CLI can opt into
         // auto-detect without inventing a sentinel string.
         let lang: String?

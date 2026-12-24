@@ -299,7 +299,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
                     startCloudASR()
                 } else {
                     let modelString = configManager.model
-                    let selectedModel = ASRModel(rawValue: modelString) ?? .large
+                    let selectedModel = ASRModel(stored: modelString)
 
                     if selectedModel.isApple {
                         try await startAppleASR()
@@ -318,7 +318,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
 
     var startsWithoutDownload: Bool {
         configManager.asrProviderType == "cloud"
-            || ModelStore.isInstalled(ASRModel(rawValue: configManager.model) ?? .large)
+            || ModelStore.isInstalled(ASRModel(stored: configManager.model))
     }
 
     /// Start on the app's own initiative. A missing model is reported, not fetched;
@@ -431,44 +431,6 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
         debugLog("startQwenASR ready (state=.ready)")
         startFocusObserver()
         audioController.prewarmAudioEngine()
-        // Note: previously called `prefetchOtherLocalASRModel()` here to
-        // pre-download the other size variant (0.6B ↔ 1.7B). Removed because
-        // most users never switch and the prefetch costs ~2.5GB of disk plus
-        // background bandwidth. If the user does switch, the download happens
-        // on demand at switch time. The function below is kept available in
-        // case we want to expose it as an opt-in setting later.
-    }
-
-    /// After the primary ASR model is loaded, quietly download the *other*
-    /// local Qwen3-ASR model's weights to the HF cache so the user can switch
-    /// between 0.6B and 1.7B without waiting for a fresh download. Weights
-    /// stay on disk only — we don't load them into memory.
-    ///
-    /// Uses HuggingFaceDownloader's cache-fast-path (PROJECT.md → 外部依赖补丁),
-    /// so this is a no-op once both models are cached. Runs in the background
-    /// on a detached task so the UI and primary ASR stay responsive.
-    private func prefetchOtherLocalASRModel() {
-        let currentId = (ASRModel(rawValue: configManager.model) ?? .large).huggingFaceId
-        let targets = [ASRModel.small, ASRModel.large]
-            .map { $0.huggingFaceId }
-            .filter { !$0.isEmpty && $0 != currentId }
-
-        for modelId in targets {
-            Task.detached(priority: .background) {
-                do {
-                    let cacheDir = try HuggingFaceDownloader.getCacheDirectory(for: modelId)
-                    try await HuggingFaceDownloader.downloadWeights(
-                        modelId: modelId,
-                        to: cacheDir,
-                        additionalFiles: ["vocab.json", "merges.txt", "tokenizer_config.json"],
-                        progressHandler: nil
-                    )
-                    print("[VoiceService] prefetch complete: \(modelId)")
-                } catch {
-                    print("[VoiceService] prefetch failed for \(modelId): \(error)")
-                }
-            }
-        }
     }
 
     /// Keys and model names are edited in place, without a restart of dictation.
@@ -1150,14 +1112,7 @@ final class VoiceService: ObservableObject, VoiceServiceProtocol {
     // MARK: - Download Progress
 
     private func handleDownloadProgress(progress: Double, status: String) {
-        let currentModel = ASRModel(rawValue: configManager.model) ?? .large
-        let approxTotal: Int64
-        switch currentModel {
-        case .small: approxTotal = 680_000_000
-        case .large: approxTotal = 2_200_000_000
-        case .terms: approxTotal = 2_500_000_000
-        case .apple: return  // Apple has no download step
-        }
+        let approxTotal: Int64 = 2_500_000_000
         // speech-swift reports the download as the first 80 %.
         let downloaded = Int64(min(1, progress / 0.8) * Double(approxTotal))
         downloadProgress = DownloadProgress(

@@ -113,16 +113,6 @@ final class AppConfig: ObservableObject {
         didSet { scheduleSave() }
     }
 
-    // MARK: - Meeting ASR
-
-    /// ASR model used for meeting transcription, independent of voice input's
-    /// `model`. Always a local Qwen model (the UI never offers Apple Speech
-    /// here) — stored as an `ASRModel` rawValue. Meetings load this model on
-    /// start and unload it on stop, so it occupies no memory between meetings.
-    @Published var meetingASRModel: String {
-        didSet { scheduleSave() }
-    }
-
     // MARK: - Meeting LLM
     //
     // Meeting shares the voice LLM provider (`llmProvider`) and credentials
@@ -158,10 +148,7 @@ final class AppConfig: ObservableObject {
     // MARK: - Defaults
 
     static let defaultTriggerKey = "alt_r"
-    // The 0.6B "fast" ASR model is the default — it's what `package.sh` puts
-    // into the full installer. Defaulting to 1.7B would trigger a 2.5GB
-    // download on first launch for any fresh install.
-    static let defaultModel = "Qwen/Qwen3-ASR-0.6B"
+    static let defaultModel = ASRModel.terms.rawValue
     static let defaultHotwords = ["Claude Code", "OpenRouter", "n8n", "智谱", "GLM", "Sonnet", "Opus"]
     static let defaultReplacements: [ReplacementRule] = [
         ReplacementRule(from: "cloud code", to: "Claude Code"),
@@ -209,11 +196,6 @@ final class AppConfig: ObservableObject {
     static let defaultLocalLLMNotes = ""
     static let defaultCloudLLMEnabled = false
 
-    // Meeting ASR default — 0.6B for the same reason as `defaultModel`: it's
-    // the model inside the full installer, so a fresh install can
-    // record a meeting without a 2.5GB download first.
-    static let defaultMeetingASRModel = ASRModel.small.rawValue
-
     // Meeting LLM defaults
     static let defaultMeetingLLMEnabled = false
     static let defaultMeetingLanguage = MeetingLanguage.auto.rawValue
@@ -235,7 +217,7 @@ final class AppConfig: ObservableObject {
     init() {
         // Load from UserDefaults first (simple key-value), then JSON file for complex types
         self.triggerKey = Self.load("triggerKey", default: Self.defaultTriggerKey)
-        self.model = Self.load("model", default: Self.defaultModel)
+        self.model = ASRModel(stored: Self.load("model", default: Self.defaultModel)).rawValue
         self.removeFillers = Self.load("removeFillers", default: Self.defaultRemoveFillers)
         self.spaceReposition = Self.load("spaceReposition", default: Self.defaultSpaceReposition)
         self.meetingSavePath = Self.load("meetingSavePath", default: Self.defaultMeetingSavePath)
@@ -265,7 +247,6 @@ final class AppConfig: ObservableObject {
         self.cloudLLMEnabled = Self.load("cloudLLMEnabled", default: Self.defaultCloudLLMEnabled)
 
         // Meeting ASR
-        self.meetingASRModel = Self.load("meetingASRModel", default: Self.defaultMeetingASRModel)
 
         // Meeting LLM
         self.meetingLLMEnabled = Self.load("meetingLLMEnabled", default: Self.defaultMeetingLLMEnabled)
@@ -367,7 +348,6 @@ final class AppConfig: ObservableObject {
         defaults.set(cloudLLMEnabled, forKey: "cloudLLMEnabled")
 
         // Meeting ASR
-        defaults.set(meetingASRModel, forKey: "meetingASRModel")
 
         // Meeting LLM
         defaults.set(meetingLLMEnabled, forKey: "meetingLLMEnabled")

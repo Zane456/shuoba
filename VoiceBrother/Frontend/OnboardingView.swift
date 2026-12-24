@@ -26,7 +26,7 @@ struct OnboardingView: View {
     }
 
     private var selectedModel: ASRModel {
-        ASRModel(rawValue: configManager.model) ?? .small
+        ASRModel(stored: configManager.model)
     }
 
     /// Waiting for the user to start the download.
@@ -259,7 +259,7 @@ struct OnboardingView: View {
                 .foregroundColor(theme.textPrimary)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-            ForEach([ASRModel.terms, .small, .apple]) { model in
+            ForEach(ASRModel.allCases) { model in
                 ModelOptionRow(model: model, isSelected: selectedModel == model) { select(model) }
             }
             if needsDownload {

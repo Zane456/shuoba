@@ -159,10 +159,8 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
     func start() {
         guard state == .idle else { return }
 
-        // Meetings always transcribe with their own local Qwen model, chosen
-        // independently of voice input. The accessor already constrains this
-        // to a valid Qwen model, so there's no invalid-config case to guard.
-        let meetingModel = configManager.meetingASRModel
+        // Recordings always use the local model, even when dictation uses Apple's.
+        let meetingModel = ASRModel.terms
         guard ModelStore.isInstalled(meetingModel) else { return fail("识别模型尚未下载") }
 
         savePath = configManager.meetingSavePath
@@ -334,7 +332,7 @@ final class MeetingService: NSObject, ObservableObject, MeetingServiceProtocol {
         guard modelDownload == nil, !state.isBusy else { return }
         state = .idle
         modelDownload = 0
-        let id = configManager.meetingASRModel.huggingFaceId
+        let id = ASRModel.terms.huggingFaceId
         downloadTask = Task { @MainActor [weak self] in
             do {
                 let model = try await Qwen3ASRModel.fromPretrained(modelId: id) { progress, _ in

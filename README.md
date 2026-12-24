@@ -49,7 +49,7 @@
 | 功能 | 说明 |
 | :--- | :--- |
 | 触发键 | 左右 Command、左右 Option、Control、Shift、鼠标侧键。录音中按 ESC 取消 |
-| 识别模型 | 快速（0.6B）、多语言（1.7B）、中英混合（1.7B 术语版，不支持日语）、系统自带 |
+| 识别模型 | 中英混合（Qwen3-ASR 1.7B 术语版，日语识别较弱）、系统自带 |
 | 云端识别 | 可选火山引擎或 OpenAI Whisper，默认不开 |
 | 语言 | 中文、英文、日语，可自动检测 |
 | 热词 | 加入专有名词，识别时优先采用 |
@@ -66,7 +66,7 @@
 | 文字稿 | 自动分段，写成带时间的 Markdown 文件 |
 | AI 摘要 | 默认不开。开启后整理全文并生成摘要 |
 | 屏幕录制 | 可同时录下画面 |
-| 重新转写 | 换一个模型，对已有录音再识别一次 |
+| 重新转写 | 对已有录音再识别一次 |
 
 **AI 服务**
 
@@ -96,7 +96,7 @@
 
 下面是同一段录音在两种设置下的识别结果，**加粗**的是写错的地方。
 
-| 说的话 | 快速模式，没加热词 | 中英混合模式，加了热词 |
+| 说的话 | Qwen3-ASR 0.6B，没加热词 | 说吧，加了热词 |
 | :--- | :--- | :--- |
 | 把结果上传到 GitHub，千万不能开源 | 把结果上传到 **G T O P**，千万不能开源。 | 把结果上传到 GitHub，千万不能开源。 |
 | DeepSeek 和 Qwen 哪个更便宜 | **Deep C** 和**鲲**哪个更便宜？ | DeepSeek 和 Qwen 哪个更便宜？ |
@@ -105,7 +105,7 @@
 
 90 段测试录音的整体结果如下。
 
-| | 快速模式，没加热词 | 中英混合模式，加了热词 |
+| | Qwen3-ASR 0.6B，没加热词 | 说吧，加了热词 |
 | :--- | :---: | :---: |
 | 错字率 | 9.3% | **3.2%** |
 | 英文术语写对的比例 | 60% | **87%** |
@@ -231,7 +231,6 @@ shuoba/
 │   │   │   │   ├── AboutSection.swift                   # 权限与版本信息
 │   │   │   │   ├── GeneralSettingsSection.swift         # 通用设置
 │   │   │   │   ├── LaunchSection.swift                  # 开机启动
-│   │   │   │   ├── MeetingSettingsSection.swift         # 录音设置
 │   │   │   │   ├── VoiceSettingsSection+ASRCloud.swift  # 云端识别
 │   │   │   │   ├── VoiceSettingsSection+ASRLocal.swift  # 本地识别
 │   │   │   │   ├── VoiceSettingsSection+Hotwords.swift  # 热词
@@ -307,7 +306,7 @@ open "/Applications/Voice Brother.app"
 
 如果编译时提示缺少 Metal Toolchain，运行 `xcodebuild -downloadComponent MetalToolchain` 后再编译。
 
-首次打开会从 Hugging Face 下载识别模型，默认的快速模式约 680 MB。随后按引导开启三项权限，就可以按住右 Option 说第一句话了。
+首次打开后按引导开启权限，再点「下载模型」，会从 Hugging Face 下载约 2.5 GB。不想下载可以选「系统自带」。之后按住右 Option 就能说第一句话了。
 
 | 权限 | 用途 |
 | :--- | :--- |

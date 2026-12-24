@@ -37,11 +37,10 @@ enum ModelStore {
 
     // MARK: - Recommendation
 
-    /// The best model this Mac has room for. `terms` takes about 2.5 GB of memory and
-    /// disk, so it needs 16 GB of memory; a nearly full disk gets no download at all.
-    static func recommended(memory: UInt64, freeSpace: Int64, hasFastModel: Bool) -> ASRModel {
-        if memory >= 15_000_000_000, freeSpace >= 10_000_000_000 { return .terms }
-        return hasFastModel || freeSpace >= 4_000_000_000 ? .small : .apple
+    /// The local model takes about 2.5 GB of memory and disk. Already here, it wins;
+    /// otherwise it is worth the download only with 16 GB of memory and room to spare.
+    static func recommended(memory: UInt64, freeSpace: Int64, hasModel: Bool) -> ASRModel {
+        hasModel || (memory >= 15_000_000_000 && freeSpace >= 10_000_000_000) ? .terms : .apple
     }
 
     static let recommendedHere: ASRModel = {
@@ -49,6 +48,6 @@ enum ModelStore {
             .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         return recommended(memory: ProcessInfo.processInfo.physicalMemory,
                            freeSpace: values?.volumeAvailableCapacityForImportantUsage ?? 0,
-                           hasFastModel: isInstalled(.small))
+                           hasModel: isInstalled(.terms))
     }()
 }

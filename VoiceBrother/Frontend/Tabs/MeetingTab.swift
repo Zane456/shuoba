@@ -16,7 +16,6 @@ struct MeetingTab: View {
                 if let err = meetingService.summaryError { summaryErrorCard(err) }
             }
             recordingOptions
-            MoreSettings(page: "meeting") { MeetingSettingsSection() }
         }
     }
 
@@ -28,7 +27,7 @@ struct MeetingTab: View {
         let isPreparing = meetingService.state == .preparing
         let isWorking = meetingService.state.isBusy && !isRecording && !isPreparing
         let isDownloading = meetingService.modelDownload != nil
-        let needsModel = !meetingService.state.isBusy && !ModelStore.isInstalled(configManager.meetingASRModel)
+        let needsModel = !meetingService.state.isBusy && !ModelStore.isInstalled(.terms)
 
         return HStack(spacing: 18) {
             Image(systemName: isRecording ? "stop.fill" : "record.circle")
@@ -88,7 +87,7 @@ struct MeetingTab: View {
             return "正在加载识别模型"
         case .finishing: return "正在保存"
         case .summarizing: return "正在生成摘要"
-        case .error where !ModelStore.isInstalled(configManager.meetingASRModel): return "缺少识别模型"
+        case .error where !ModelStore.isInstalled(.terms): return "缺少识别模型"
         case .error: return "录音出错"
         case .idle: return "录音并转为文字"
         }

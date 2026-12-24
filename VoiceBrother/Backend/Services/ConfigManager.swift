@@ -162,17 +162,6 @@ final class ConfigManager: ObservableObject, ConfigManagerProtocol {
         set { appConfig.voiceInputLanguage = newValue.rawValue }
     }
 
-    /// ASR model for meeting transcription, independent of voice input's
-    /// `model`. Constrained to local Qwen models — an Apple/cloud value (or
-    /// anything unknown) falls back to the 0.6B model.
-    var meetingASRModel: ASRModel {
-        get {
-            guard let m = ASRModel(rawValue: appConfig.meetingASRModel), m.isQwen, m != .terms else { return .small }
-            return m
-        }
-        set { appConfig.meetingASRModel = newValue.rawValue }
-    }
-
     // MARK: - Prompt Presets
 
     var polishCustomPresets: [String: String] {

@@ -14,7 +14,7 @@ struct ModelOptionRow: View {
     let action: () -> Void
 
     var body: some View {
-        let canDelete = !isInUse && ModelStore.isDownloaded(model)
+        let canDelete = !isSelected && ModelStore.isDownloaded(model)
         HStack(spacing: 0) {
             Button(action: action) {
                 HStack(spacing: 12) {
@@ -56,14 +56,9 @@ struct ModelOptionRow: View {
                 deletions += 1
             }
         } message: {
-            Text("将释放约 \(model.estimatedSize)。再次使用时需要重新下载。")
+            Text("将释放约 \(model.estimatedSize)。录音转文字也使用此模型，再次使用时需要重新下载。")
         }
         .id(deletions)
-    }
-
-    /// Dictation and recordings each pick their own model.
-    private var isInUse: Bool {
-        isSelected || configManager.model == model.rawValue || configManager.meetingASRModel == model
     }
 
     private var availability: String {

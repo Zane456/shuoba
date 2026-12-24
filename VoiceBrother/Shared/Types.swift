@@ -215,60 +215,27 @@ enum TriggerKey: String, CaseIterable, Identifiable {
 // MARK: - Model Selection
 
 enum ASRModel: String, CaseIterable, Identifiable {
-    case small = "Qwen/Qwen3-ASR-0.6B"
-    case large = "Qwen/Qwen3-ASR-1.7B"
-    /// 1.7B fine-tuned for Chinese mixed with English terms. Voice input only:
-    /// it collapses into loops on Japanese, so meetings never offer it.
+    /// The one local model, for dictation and recordings: 1.7B fine-tuned for Chinese
+    /// mixed with English terms. On real Japanese recordings it keeps about 18% less
+    /// text than the stock 1.7B did.
     case terms = "MoYoYoTech/Qwen3-ASR-1.7B-TermFT"
     case apple = "apple_speech"
 
     var id: String { rawValue }
 
-    var displayName: String {
-        switch self {
-        case .small: return "快速"
-        case .large: return "多语言"
-        case .terms: return "中英混合"
-        case .apple: return "系统自带"
-        }
-    }
+    /// Settings may still hold a model that was removed.
+    init(stored: String) { self = ASRModel(rawValue: stored) ?? .terms }
 
-    var huggingFaceId: String {
-        switch self {
-        case .small: return "aufklarer/Qwen3-ASR-0.6B-MLX-4bit"
-        case .large: return "aufklarer/Qwen3-ASR-1.7B-MLX-4bit"
-        case .terms: return "MoYoYoTech/Qwen3-ASR-1.7B-TermFT-MLX-8bit"
-        case .apple: return ""
-        }
-    }
+    var displayName: String { isApple ? "系统自带" : "中英混合" }
 
-    var estimatedSize: String {
-        switch self {
-        case .small: return "680 MB"
-        case .large: return "2.1 GB"
-        case .terms: return "2.5 GB"
-        case .apple: return "系统内置"
-        }
-    }
+    var huggingFaceId: String { isApple ? "" : "MoYoYoTech/Qwen3-ASR-1.7B-TermFT-MLX-8bit" }
+
+    var estimatedSize: String { isApple ? "系统内置" : "2.5 GB" }
 
     /// One-line description shown under the name in the model lists.
-    var summary: String {
-        switch self {
-        case .small: return "速度最快，内存占用最低"
-        case .large: return "适用于中文、英文、日文"
-        case .terms: return "适合中文夹杂英文术语，不支持日语"
-        case .apple: return "无需下载，专有名词识别较弱"
-        }
-    }
+    var summary: String { isApple ? "占用最低，专有名词识别较弱" : "适合中文夹杂英文术语，日语识别较弱" }
 
-    var fullName: String {
-        switch self {
-        case .small: return "Qwen3-ASR-0.6B"
-        case .large: return "Qwen3-ASR-1.7B"
-        case .terms: return "Qwen3-ASR-1.7B-TermFT"
-        case .apple: return "Apple Speech"
-        }
-    }
+    var fullName: String { isApple ? "Apple Speech" : "Qwen3-ASR-1.7B-TermFT" }
 
     var isApple: Bool { self == .apple }
     var isQwen: Bool { !isApple }
